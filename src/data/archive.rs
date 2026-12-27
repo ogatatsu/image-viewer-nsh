@@ -407,6 +407,10 @@ pub fn cover(path: &Path) -> Result<Vec<u8>, String> {
             let file = SharedFile::open(path).map_err(|e| e.to_string())?;
             let mut reader = sevenz_rust2::ArchiveReader::new(file, sevenz_rust2::Password::empty())
                 .map_err(|e| e.to_string())?;
+            // Read whole, up to the size it is said to have.
+            if reader.archive().files.iter().any(|f| f.name == *first && f.size > MAX_PAGE) {
+                return Err("page too large".into());
+            }
             return reader.read_file(first).map_err(|e| e.to_string());
         }
     }

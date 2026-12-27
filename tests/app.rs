@@ -603,6 +603,46 @@ fn deleting_an_opened_picture_says_how_many_go() -> Test {
     answer(&mut app, "「写真」の画像3枚を削除しますか？", "キャンセル")
 }
 #[test]
+fn of_pictures_opened_together_the_last_shows() -> Test {
+    let library = library();
+    let pictures = tempfile::tempdir().unwrap();
+    for n in 1..=9 {
+        std::fs::write(pictures.path().join(format!("{n}.jpg")), jpeg(70, 100)).unwrap();
+    }
+    let mut app = shelf(&library)?;
+    app.on_open_dialog(["1.jpg", "6.jpg"].map(|n| pictures.path().join(n)).into())?;
+    app.press_key("ctrl+o")?;
+    app.wait_for("6-7 / 9")?;
+    Ok(())
+}
+#[test]
+fn deleting_on_one_shelf_leaves_the_rest_chosen_on_another() -> Test {
+    bin();
+    let library = tempfile::tempdir().unwrap();
+    for name in ["甲の本.zip", "乙の本.zip", "丙の本.zip"] {
+        zip(&library.path().join(name), &[(70, 100); 2]);
+    }
+    let mut app = shelf_of(library.path(), "label:甲の本")?;
+    app.answer_dialogs_myself();
+    app.press("text:選択")?;
+    app.press("label:甲の本")?;
+    app.press("label:乙の本")?;
+    app.wait_for("2冊を選択中")?;
+    app.press_key("ctrl+t")?;
+    app.wait_for_gone("2冊を選択中", Duration::from_secs(5))?;
+    app.press("text:選択")?;
+    app.press("label:甲の本")?;
+    app.wait_for("1冊を選択中")?;
+    app.press_key("delete")?;
+    answer(&mut app, "「甲の本」を削除しますか？", "ごみ箱へ移す")?;
+    // Done here, and the other still has the other one chosen.
+    app.wait_for_gone("1冊を選択中", Duration::from_secs(5))?;
+    app.press_key("ctrl+tab")?;
+    app.wait_for("1冊を選択中")?;
+    assert!(library.path().join("乙の本.zip").exists());
+    Ok(())
+}
+#[test]
 fn a_menu_deletes_one_book() -> Test {
     bin();
     let library = tempfile::tempdir().unwrap();

@@ -166,15 +166,15 @@ impl Shelf {
         self.chosen.with(|c| shown.iter().filter(|i| c.contains(&i.path)).cloned().collect())
     }
     pub fn delete_chosen(self) {
-        self.state.delete(untracked(|| self.chosen_shown()))
+        self.state.delete(untracked(|| self.chosen_shown()), Some(self.id))
     }
-    /// Lets go of books that were deleted; with `all` of those asked for
-    /// gone, choosing is done.
-    pub fn forget(self, gone: &HashSet<PathBuf>, all: bool) {
+    /// Lets go of books that were deleted. Choosing is done once all of those
+    /// chosen here to be deleted are gone, or none is left.
+    pub fn forget(self, gone: &HashSet<PathBuf>, done: bool) {
         // Deleting a book that was not chosen leaves the choice alone.
         if self.chosen.with_untracked(|c| gone.iter().any(|p| c.contains(p))) {
             self.chosen.update(|c| c.retain(|p| !gone.contains(p)));
-            if all {
+            if done || self.chosen.with_untracked(|c| c.is_empty()) {
                 self.choose(false)
             }
         }

@@ -52,11 +52,16 @@ pub struct Reader {
     shown: Memo<Option<Spread>>,
     rtl: Signal<bool>,
     cover_alone: Signal<bool>,
-    /// The room for the pages in device pixels, now and once it rests.
-    /// The stage, in points.
+    /// The end was asked for: which spread that is may change while the
+    /// pages' sizes are still coming in.
+    ending: Stored<bool>,
+    /// The picture to show once the pages' names are known.
+    at: Stored<Option<String>>,
+    /// The room for the pages, in points.
     stage: Signal<(f32, f32)>,
     /// The same in device pixels, which another scale changes too: the
-    /// window says its own only after the first layout.
+    /// window says its own only after the first layout. `rested` follows
+    /// once it rests.
     area: Memo<(u32, u32)>,
     rested: Signal<(u32, u32)>,
     scale: Memo<f32>,
@@ -102,6 +107,8 @@ impl Reader {
         });
         Self {
             state,
+            ending: stored(false),
+            at: stored(tab.at.clone()),
             tab: stored(tab),
             book: stored(None),
             phase: signal(Phase::Opening),
@@ -134,7 +141,7 @@ impl Reader {
     pub fn delete(self) {
         let (path, name) = self.tab.with(|t| (t.path.clone(), t.name.clone()));
         let path = self.shelved.get_untracked().unwrap_or(path);
-        self.state.delete(vec![Item { path, name, modified: 0, size: 0 }])
+        self.state.delete(vec![Item { path, name, modified: 0, size: 0, cover: 0 }], None)
     }
     pub fn flip_favorite(self) {
         if let Some(path) = self.shelved.get_untracked() {
@@ -150,6 +157,7 @@ impl Reader {
         self.spreads.with(|s| s.len())
     }
     fn show(self, index: usize) {
+        self.ending.replace(false);
         let spreads = self.spreads.get_untracked();
         if let Some(s) = spreads.get(index.min(spreads.len().saturating_sub(1))) {
             self.turned.replace(Some(Instant::now()));
@@ -169,11 +177,18 @@ impl Reader {
         self.show(0)
     }
     pub fn last(self) {
-        self.show(usize::MAX)
+        self.show(usize::MAX);
+        self.ending.replace(true);
     }
+    /// Shows a page by its name, as soon as the names are known.
     pub fn go_to_name(self, name: &str) {
+        if self.names.with_untracked(|n| n.is_empty()) {
+            self.at.replace(Some(name.into()));
+            return;
+        }
         self.names.with_untracked(|n| {
             if let Some(page) = n.iter().position(|n| n == name) {
+                self.ending.replace(false);
                 self.page.set(page)
             }
         })
@@ -192,15 +207,15 @@ impl Reader {
     /// Opens the book and keeps its news coming in.
     fn open(self) {
         let (send, news) = async_channel::unbounded();
-        let (path, at, id) = self.tab.with(|t| (t.path.clone(), t.at.clone(), t.id));
+        let (path, id) = self.tab.with(|t| (t.path.clone(), t.id));
         let start = self.page.get_untracked();
-        loader::open(path, self.state.spools(), start, send.clone());
+        let opening = loader::open(path, self.state.spools(), start, send.clone());
         spawn(async move {
             while let Ok(first) = news.recv().await {
                 batch(|| {
                     let mut next = Some(first);
                     while let Some(item) = next {
-                        self.hear(item, at.as_deref());
+                        self.hear(item);
                         next = news.try_recv().ok();
                     }
                 })
@@ -209,24 +224,13 @@ impl Reader {
         let loader = self.state.loader();
         let wanting = loader.clone();
         effect(move || self.plan(&wanting, id, &send));
-        let book = self.book;
-        // The clean up runs as the reader goes; the book itself is dropped
-        // with its last page being decoded.
-        let held: Rc<std::cell::RefCell<Option<Arc<Book>>>> = Rc::default();
-        let kept = held.clone();
-        effect(move || {
-            if self.phase.get() == Phase::Open {
-                *kept.borrow_mut() = book.get()
-            }
-        });
+        // The book itself is dropped with its last page being decoded.
         cleanup(move || {
             loader.forget(id);
-            if let Some(book) = held.borrow_mut().take() {
-                book.close()
-            }
+            opening.close()
         });
     }
-    fn hear(self, news: News, at: Option<&str>) {
+    fn hear(self, news: News) {
         match news {
             News::Opened(Err(e)) => self.phase.set(Phase::Failed(e)),
             News::Opened(Ok(book)) => {
@@ -234,12 +238,16 @@ impl Reader {
                 let last = book.len() - 1;
                 self.page.update(|p| *p = (*p).min(last));
                 self.book.replace(Some(book));
-                if let Some(at) = at {
-                    self.go_to_name(at)
+                if let Some(at) = self.at.replace(None) {
+                    self.go_to_name(&at)
                 }
             }
-            News::Sizes(sizes, _) => {
+            News::Sizes(sizes, all) => {
                 self.sizes.set(Rc::new(sizes));
+                if self.ending.get() {
+                    self.last();
+                    self.ending.replace(!all);
+                }
                 self.phase.set(Phase::Open)
             }
             News::Page(want, picture) => {

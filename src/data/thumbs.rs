@@ -1,5 +1,6 @@
 //! Cover thumbnails, kept as small JPEG files so the shelf shows at once on
 //! the next start.
+use super::library::Item;
 use super::{archive, picture};
 use std::collections::{HashSet, VecDeque};
 use std::path::{Path, PathBuf};
@@ -33,14 +34,21 @@ struct Pool {
 pub struct Thumbs(Arc<Pool>);
 
 /// The thumbnail's file for a book: another once the book changes.
-pub fn file(dir: &Path, book: &Path, modified: u64, size: u64) -> PathBuf {
-    let key = format!("{}|{modified}|{size}", book.to_string_lossy().to_lowercase());
+pub fn file(dir: &Path, item: &Item) -> PathBuf {
+    let Item { modified, size, cover, .. } = item;
+    let mut key = format!("{}|{modified}|{size}", item.path.to_string_lossy().to_lowercase());
+    if *cover != 0 {
+        key += &format!("|{cover}")
+    }
+    dir.join(format!("{:032x}.jpg", hash(&key)))
+}
+pub fn hash(key: &str) -> u128 {
     // FNV-1a, 128 bits: the names must stay the same between builds.
     let mut hash = 0x6c62272e07bb014262b821756295c58d_u128;
     for b in key.bytes() {
         hash = (hash ^ b as u128).wrapping_mul(0x0000000001000000000000000000013B);
     }
-    dir.join(format!("{hash:032x}.jpg"))
+    hash
 }
 
 impl Thumbs {
@@ -105,6 +113,9 @@ fn make(request: &Request) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn item(book: &Path, modified: u64) -> Item {
+        Item { path: book.into(), name: "".into(), modified, size: 2, cover: 0 }
+    }
     #[test]
     fn makes_the_file_and_reports_broken_books() {
         let dir = tempfile::tempdir().unwrap();
@@ -117,7 +128,10 @@ mod tests {
         let thumbs = Thumbs::new(send);
         let request = |book: &Path| Request {
             book: book.into(),
-            file: file(&dir.path().join("thumbs"), book, 1, 2),
+            file: file(
+                &dir.path().join("thumbs"),
+                &item(book, 1),
+            ),
         };
         thumbs.show(vec![request(&good)]);
         thumbs.fill(vec![request(&bad)]);
@@ -127,6 +141,6 @@ mod tests {
         let made = std::fs::read(request(&good).file).unwrap();
         assert_eq!(picture::size(&made), Some((336, 480)));
         // A changed book gets another file.
-        assert_ne!(file(dir.path(), &good, 1, 2), file(dir.path(), &good, 2, 2));
+        assert_ne!(file(dir.path(), &item(&good, 1)), file(dir.path(), &item(&good, 2)));
     }
 }

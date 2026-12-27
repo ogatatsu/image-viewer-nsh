@@ -803,12 +803,13 @@ pub struct Cover {
     pub chosen: Rc<dyn Fn() -> Option<bool>>,
     pub favorite: Rc<dyn Fn() -> bool>,
     pub flip_favorite: Rc<dyn Fn()>,
+    pub favorite_keys: Rc<dyn Fn() -> SharedString>,
     pub width: Memo<f32>,
     /// The grid's one stop of the keyboard focus.
     pub stop: Rc<dyn Fn() -> bool>,
 }
 pub fn cover(c: Cover, handle: &ElementRef) -> View {
-    let Cover { title, picture, failed, chosen, favorite, flip_favorite, width, stop } =
+    let Cover { title, picture, failed, chosen, favorite, flip_favorite, favorite_keys, width, stop } =
         c;
     let (c1, c2) = (chosen.clone(), chosen.clone());
     let named = title.clone();
@@ -882,7 +883,7 @@ pub fn cover(c: Cover, handle: &ElementRef) -> View {
                         .transition_opacity()
                         .duration(motion(FAST)),
                 )
-                .child(star(favorite, chosen.clone(), flip_favorite))
+                .child(star(favorite, chosen.clone(), flip_favorite, favorite_keys))
                 .child(choice(chosen)),
         )
         .child(
@@ -899,6 +900,7 @@ fn star(
     on: Rc<dyn Fn() -> bool>,
     chosen: Rc<dyn Fn() -> Option<bool>>,
     flip: Rc<dyn Fn()>,
+    keys: Rc<dyn Fn() -> SharedString>,
 ) -> ButtonElement {
     let choosing = Rc::new(move || chosen().is_some());
     let (on1, on2, on3) = (on.clone(), on.clone(), on.clone());
@@ -906,10 +908,13 @@ fn star(
     let label = move || SharedString::from(favorite_label(on()));
     let named = label.clone();
     button()
-        // The grid is one stop of Tab: B does this on a cover.
+        // The grid is one stop of Tab: a key does this on a cover.
         .focusable(false)
         .accessibility_label(named)
-        .tooltip(tip(move || format!("{}（B）", label()).into()))
+        .tooltip(tip(move || {
+            let keys = keys();
+            if keys.is_empty() { label() } else { format!("{}（{keys}）", label()).into() }
+        }))
         .absolute()
         .top(px(8.))
         .right(px(8.))

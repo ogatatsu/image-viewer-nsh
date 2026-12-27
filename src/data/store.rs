@@ -115,6 +115,21 @@ pub fn save<T: Serialize>(path: &Path, value: &T) {
         log::warn!("{}: {e}", path.display())
     }
 }
+/// Work that several threads do on the same files: one at a time, and none
+/// after what was asked for later.
+#[derive(Clone, Default)]
+pub struct Turns(std::sync::Arc<std::sync::Mutex<u64>>);
+impl Turns {
+    /// Does the work numbered `turn`, unless a later one was already done.
+    pub fn take(&self, turn: u64, work: impl FnOnce()) {
+        let mut last = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if turn > *last {
+            *last = turn;
+            work()
+        }
+    }
+}
+
 /// Writes the whole file or leaves the old one.
 pub fn write(path: &Path, bytes: &[u8]) -> io::Result<()> {
     if let Some(dir) = path.parent() {
@@ -129,6 +144,14 @@ pub fn write(path: &Path, bytes: &[u8]) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn an_older_save_does_not_follow_a_newer_one() {
+        let (turns, mut done) = (Turns::default(), vec![]);
+        for turn in [1, 3, 2, 4] {
+            turns.take(turn, || done.push(turn))
+        }
+        assert_eq!(done, [1, 3, 4]);
+    }
     #[test]
     fn settings_survive_and_broken_files_are_kept() {
         let dir = tempfile::tempdir().unwrap();

@@ -412,7 +412,7 @@ fn delete(h: Shelf, item: Item) {
     if h.chosen.with_untracked(|c| c.contains(&item.path)) {
         h.delete_chosen()
     } else {
-        h.state.delete(vec![item])
+        h.state.delete(vec![item], None)
     }
 }
 /// Whether the shelf may be empty only because a folder cannot be reached.
@@ -549,6 +549,7 @@ fn cell(
                 item.with(|i| i.as_ref().is_some_and(|i| s.is_favorite(&i.path)))
             }),
             flip_favorite: Rc::new(flip_favorite),
+            favorite_keys: Rc::new(move || s.key_names(Action::ShelfFavorite)),
             width,
             stop: Rc::new(move || {
                 current.get().min(shown.with(|b| b.len()).saturating_sub(1)) == at.index()

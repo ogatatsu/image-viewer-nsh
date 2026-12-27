@@ -8,16 +8,38 @@ use std::time::Duration;
 #[derive(Debug, Clone, PartialEq)]
 pub struct Plan {
     pub book: PathBuf,
+    /// The archive with its parts, or the pictures of a folder.
     pub files: Vec<PathBuf>,
+    pub is_folder: bool,
     /// The book is a folder that stays, for what else is in it.
     pub keeps_folder: bool,
+}
+impl Plan {
     /// How many pictures go, of a folder.
-    pub pictures: Option<usize>,
+    pub fn pictures(&self) -> Option<usize> {
+        self.is_folder.then_some(self.files.len())
+    }
+    /// What to hand to the bin now. A folder goes whole unless something came
+    /// into it since the plan was made, which nobody was asked about.
+    fn targets(&self) -> Vec<PathBuf> {
+        let known = |entry: std::io::Result<std::fs::DirEntry>| {
+            entry.is_ok_and(|e| {
+                let file = e.file_type().is_ok_and(|t| t.is_file());
+                file && (is_litter(&e.file_name().to_string_lossy()) || self.files.contains(&e.path()))
+            })
+        };
+        let whole = self.is_folder
+            && !self.keeps_folder
+            && std::fs::read_dir(&self.book).is_ok_and(|mut entries| entries.all(known));
+        if whole { vec![self.book.clone()] } else { self.files.clone() }
+    }
 }
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Failure {
     /// Its drive has no Recycle Bin, so it would have been gone for good.
     NoBin,
+    /// Its drive is not connected.
+    Away,
     Other,
 }
 
@@ -38,9 +60,8 @@ fn is_litter(name: &str) -> bool {
 /// nothing but the book's pictures and is not one of the `registered`: other
 /// books, or the whole library, may be under it.
 pub fn plan(book: &Path, registered: &[PathBuf]) -> Plan {
-    let whole = Plan { book: book.into(), files: vec![book.into()], keeps_folder: false, pictures: None };
     if !book.is_dir() {
-        return Plan { files: volumes(book), ..whole };
+        return Plan { book: book.into(), files: volumes(book), is_folder: false, keeps_folder: false };
     }
     let mut only_pictures = !registered.iter().any(|r| lower(r) == lower(book));
     let mut files = vec![];
@@ -62,8 +83,12 @@ pub fn plan(book: &Path, registered: &[PathBuf]) -> Plan {
             }
         }
     }
-    let whole = Plan { pictures: Some(files.len()), ..whole };
-    if only_pictures { whole } else { Plan { files, keeps_folder: true, ..whole } }
+    Plan { book: book.into(), files, is_folder: true, keeps_folder: !only_pictures }
+}
+/// Where a RAR says it is in a split one. Names alone do not tell: books of
+/// their own may be called "part1" and "part2".
+fn volume(path: &Path) -> Option<unrar::VolumeInfo> {
+    unrar::Archive::new(path).open_for_listing().ok().map(|a| a.volume_info())
 }
 /// The files of an archive: a split RAR has more than the one it shows as.
 pub(super) fn volumes(book: &Path) -> Vec<PathBuf> {
@@ -71,6 +96,9 @@ pub(super) fn volumes(book: &Path) -> Vec<PathBuf> {
     let name = |p: &Path| p.file_name().map(|n| n.to_string_lossy().to_lowercase());
     let Some(first) = name(book) else { return files };
     let Some(stem) = first.strip_suffix(".rar") else { return files };
+    if volume(book).is_none_or(|v| v == unrar::VolumeInfo::None) {
+        return files;
+    }
     let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
     let parts = stem.rsplit_once(".part").filter(|(_, n)| digits(n)).map(|(base, _)| base);
     let belongs = |other: &str| match parts {
@@ -87,7 +115,10 @@ pub(super) fn volumes(book: &Path) -> Vec<PathBuf> {
     };
     for entry in book.parent().and_then(|p| std::fs::read_dir(p).ok()).into_iter().flatten().flatten() {
         let path = entry.path();
-        if name(&path).is_some_and(|n| n != first && belongs(&n)) && path.is_file() {
+        if name(&path).is_some_and(|n| n != first && belongs(&n))
+            && path.is_file()
+            && volume(&path) == Some(unrar::VolumeInfo::Subsequent)
+        {
             files.push(path)
         }
     }
@@ -101,16 +132,38 @@ pub fn recycle(plans: Vec<Plan>) -> Vec<Result<(), Failure>> {
     // The shell wants an apartment of its own, so a thread of its own.
     let work = std::thread::spawn(move || {
         let _apartment = shell::Apartment::enter();
-        plans.iter().map(|p| one(&p.files)).collect()
+        plans.iter().map(one).collect()
     });
     work.join().unwrap_or_else(|_| vec![Err(Failure::Other); count])
 }
-fn one(files: &[PathBuf]) -> Result<(), Failure> {
+/// Whether a file is there. One whose whole drive is missing is not gone.
+fn is_there(file: &Path) -> Result<bool, Failure> {
+    let there = file.try_exists();
+    if matches!(there, Ok(true)) {
+        return Ok(true);
+    }
+    let root = file.ancestors().last().unwrap_or(file);
+    match there {
+        _ if !root.exists() => Err(Failure::Away),
+        Ok(_) => Ok(false),
+        Err(_) => Err(Failure::Other),
+    }
+}
+fn one(plan: &Plan) -> Result<(), Failure> {
     let mut last = Ok(());
     // A page of it may still be being read.
     for wait in [0, 300, 1000] {
         std::thread::sleep(Duration::from_millis(wait));
-        let left: Vec<_> = files.iter().filter(|f| f.exists()).collect();
+        let mut left = plan.targets();
+        let mut unknown = None;
+        left.retain(|f| is_there(f).unwrap_or_else(|e| {
+            unknown = Some(e);
+            false
+        }));
+        if let Some(e) = unknown {
+            last = Err(e);
+            if e == Failure::Other { continue } else { break }
+        }
         if left.is_empty() {
             return Ok(());
         }
@@ -220,7 +273,7 @@ mod shell {
         }
     }
 
-    pub fn recycle(files: &[&PathBuf]) -> std::result::Result<(), Failure> {
+    pub fn recycle(files: &[PathBuf]) -> std::result::Result<(), Failure> {
         let (refused, failed) = (Rc::new(Cell::new(false)), Rc::new(Cell::new(false)));
         let sink: IFileOperationProgressSink =
             OnlyToBin { refused: refused.clone(), failed: failed.clone() }.into();
@@ -287,9 +340,9 @@ mod tests {
         }
         let root = [dir.path().to_owned()];
         let of = |p: &str| plan(&dir.path().join(p), &root);
-        assert_eq!(of("a").files, [dir.path().join("a")]);
+        assert_eq!(of("a").targets(), [dir.path().join("a")]);
         assert!(!of("a").keeps_folder);
-        assert_eq!((of("a").pictures, of("b").pictures), (Some(1), Some(2)));
+        assert_eq!((of("a").pictures(), of("b").pictures()), (Some(1), Some(2)));
         assert_eq!(names(&of("b")), ["1.jpg", "2.png"]);
         assert_eq!(names(&of("c")), ["1.jpg"]);
         assert_eq!(names(&of("d")), ["1.jpg"]);
@@ -297,20 +350,58 @@ mod tests {
         // The library's own folder never goes, whatever it holds.
         assert_eq!(names(&plan(dir.path(), &root)), ["cover.jpg"]);
         assert_eq!(names(&plan(&dir.path().join("a"), &[dir.path().join("A")])), ["1.jpg"]);
+        // What comes in while the question is open was not asked about.
+        let asked = of("a");
+        at("a/new.psd");
+        assert_eq!(asked.targets(), [dir.path().join("a/1.jpg")]);
+    }
+    /// A RAR of nothing but its main header, which says the part it is.
+    fn rar(part: Option<u8>) -> Vec<u8> {
+        let mut head = vec![1, 0];
+        match part {
+            None => head.push(0),
+            Some(0) => head.push(1),
+            Some(n) => head.extend([3, n]),
+        }
+        head.insert(0, head.len() as u8);
+        let mut crc = !0u32;
+        for b in &head {
+            crc ^= *b as u32;
+            for _ in 0..8 {
+                crc = crc >> 1 ^ if crc & 1 == 1 { 0xEDB88320 } else { 0 };
+            }
+        }
+        [&b"Rar!\x1a\x07\x01\0"[..], &(!crc).to_le_bytes(), &head].concat()
+    }
+    #[test]
+    fn a_book_on_a_drive_that_is_away_is_not_deleted() {
+        let Some(away) = ('D'..='Z').map(|d| PathBuf::from(format!("{d}:\\"))).find(|d| !d.exists())
+        else {
+            return;
+        };
+        let gone = tempfile::tempdir().unwrap().path().join("gone.zip");
+        let plans = vec![plan(&away.join("a/b.zip"), &[]), plan(&gone, &[])];
+        assert_eq!(recycle(plans), [Err(Failure::Away), Ok(())]);
     }
     #[test]
     fn a_split_archive_goes_with_its_parts() {
         let dir = tempfile::tempdir().unwrap();
-        for name in [
-            "x.part1.rar", "x.part2.rar", "x.part10.rar", "x.rar", "x.r00", "x.r01", "xy.r00",
-            "x 2.part1.rar", "x.zip",
+        for (name, part) in [
+            ("x.part1.rar", Some(0)), ("x.part2.rar", Some(1)), ("x.part10.rar", Some(9)),
+            ("x.rar", Some(0)), ("x.r00", Some(1)), ("x.r01", Some(2)), ("xy.r00", Some(1)),
+            ("x 2.part1.rar", Some(0)), ("x.zip", None),
+            // Books of their own, whatever their names.
+            ("y.part1.rar", None), ("y.part2.rar", None), ("y.rar", None), ("y.r00", Some(1)),
+            ("x.part3.rar", None),
         ] {
-            std::fs::write(dir.path().join(name), "x").unwrap();
+            std::fs::write(dir.path().join(name), rar(part)).unwrap();
         }
         let of = |n: &str| names(&plan(&dir.path().join(n), &[]));
         assert_eq!(of("x.part1.rar"), ["x.part1.rar", "x.part10.rar", "x.part2.rar"]);
         assert_eq!(of("x.rar"), ["x.r00", "x.r01", "x.rar"]);
         assert_eq!(of("x.zip"), ["x.zip"]);
-        assert_eq!(plan(&dir.path().join("x.zip"), &[]).pictures, None);
+        assert_eq!(of("y.part1.rar"), ["y.part1.rar"]);
+        assert_eq!(of("y.rar"), ["y.rar"]);
+        assert_eq!(plan(&dir.path().join("x.zip"), &[]).pictures(), None);
     }
 }

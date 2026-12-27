@@ -130,7 +130,9 @@ fn run(pool: &Pool) {
 /// The sizes come once the pages up to `anchor`, where reading starts, are
 /// known (or after a moment, those known by then), then as more of them are:
 /// an archive that only reads from its start gives them one by one.
-pub fn open(path: PathBuf, spools: PathBuf, anchor: usize, send: Send) {
+pub fn open(path: PathBuf, spools: PathBuf, anchor: usize, send: Send) -> Opening {
+    let opening = Opening::default();
+    let own = opening.clone();
     std::thread::spawn(move || {
         let book = match Book::open(&path, &spools) {
             Ok(book) if book.is_empty() => {
@@ -143,9 +145,44 @@ pub fn open(path: PathBuf, spools: PathBuf, anchor: usize, send: Send) {
                 return;
             }
         };
+        if !own.has(&book) {
+            return;
+        }
         let _ = send.try_send(News::Opened(Ok(book.clone())));
         measure(&book, anchor, &send)
     });
+    opening
+}
+/// A book being opened, or open: what its reader ends it with, however far
+/// it has come.
+#[derive(Clone, Default)]
+pub struct Opening(Arc<Mutex<Stage>>);
+#[derive(Default)]
+enum Stage {
+    #[default]
+    Coming,
+    Open(std::sync::Weak<Book>),
+    Closed,
+}
+impl Opening {
+    /// Whether the book that is there now is still wanted.
+    fn has(&self, book: &Arc<Book>) -> bool {
+        let mut stage = self.0.lock().unwrap();
+        if matches!(*stage, Stage::Closed) {
+            book.close();
+            return false;
+        }
+        *stage = Stage::Open(Arc::downgrade(book));
+        true
+    }
+    pub fn close(&self) {
+        let stage = std::mem::replace(&mut *self.0.lock().unwrap(), Stage::Closed);
+        if let Stage::Open(book) = stage
+            && let Some(book) = book.upgrade()
+        {
+            book.close()
+        }
+    }
 }
 /// Reads the sizes of the book's pages and tells them as [`open`] says.
 fn measure(book: &Book, anchor: usize, send: &Send) {
@@ -242,6 +279,17 @@ mod tests {
         }
         assert_eq!(last, Some((Some((0, 0)), true)));
         work.join().unwrap();
+    }
+    #[test]
+    fn a_book_closed_while_it_opens_is_not_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let book = || Arc::new(crate::data::archive::tests::unpacking(dir.path(), 3).1);
+        let (early, late) = (book(), book());
+        let opening = Opening::default();
+        assert!(opening.has(&early) && !early.is_closed());
+        opening.close();
+        assert!(early.is_closed());
+        assert!(!opening.has(&late) && late.is_closed());
     }
     #[test]
     fn opens_sizes_and_decodes_nearest_first() {

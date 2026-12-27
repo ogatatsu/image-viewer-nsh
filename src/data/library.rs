@@ -1,5 +1,5 @@
 //! Finds the books under the registered folders.
-use super::archive;
+use super::{archive, natural};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
@@ -11,6 +11,10 @@ pub struct Item {
     /// Seconds since 1970.
     pub modified: u64,
     pub size: u64,
+    /// Of a folder: tells its first picture from another put in its place,
+    /// which the folder's own time does not.
+    #[serde(default)]
+    pub cover: u64,
 }
 
 /// Every archive under `root`, and every folder that holds pictures itself.
@@ -26,7 +30,7 @@ fn walk(dir: &Path, depth: usize, out: &mut Vec<Item>) {
     if depth > 16 {
         return;
     }
-    let mut pictures = false;
+    let mut first: Option<(String, std::fs::DirEntry)> = None;
     for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
         let (path, Ok(kind)) = (entry.path(), entry.file_type()) else { continue };
         if kind.is_dir() {
@@ -36,16 +40,26 @@ fn walk(dir: &Path, depth: usize, out: &mut Vec<Item>) {
             }
             walk(&path, depth + 1, out);
         } else if archive::is_archive(&path) {
-            out.extend(item(&path));
+            out.extend(item(&path, 0));
         } else {
-            pictures |= archive::is_picture(&entry.file_name().to_string_lossy());
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let before = |f: &(String, _)| natural::compare(&name, &f.0).is_lt();
+            if archive::is_picture(&name) && first.as_ref().is_none_or(before) {
+                first = Some((name, entry))
+            }
         }
     }
-    if pictures {
-        out.extend(item(dir));
+    if let Some((name, entry)) = first {
+        out.extend(item(dir, stamp(&name, &entry)));
     }
 }
-fn item(path: &Path) -> Option<Item> {
+fn stamp(name: &str, entry: &std::fs::DirEntry) -> u64 {
+    let Ok(meta) = entry.metadata() else { return 0 };
+    let modified = meta.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok());
+    let nanos = modified.map_or(0, |d| d.as_nanos());
+    super::thumbs::hash(&format!("{name}|{}|{nanos}", meta.len())) as u64
+}
+fn item(path: &Path, cover: u64) -> Option<Item> {
     let meta = std::fs::metadata(path).ok()?;
     Some(Item {
         path: path.into(),
@@ -56,6 +70,7 @@ fn item(path: &Path) -> Option<Item> {
             .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
             .map_or(0, |d| d.as_secs()),
         size: if meta.is_dir() { 0 } else { meta.len() },
+        cover,
     })
 }
 /// A book's title: its file name without the archive's extension.
@@ -85,5 +100,19 @@ mod tests {
         names.sort();
         assert_eq!(names, ["a", "v2", "第1巻"]);
         assert!(scan(&dir.path().join("gone")).is_none());
+    }
+    #[test]
+    fn a_folder_with_another_first_picture_has_another_cover() {
+        let dir = tempfile::tempdir().unwrap();
+        for n in ["10.jpg", "2.jpg"] {
+            std::fs::write(dir.path().join(n), "x").unwrap();
+        }
+        let cover = || scan(dir.path()).unwrap()[0].cover;
+        let first = cover();
+        assert_eq!(cover(), first);
+        std::fs::write(dir.path().join("10.jpg"), "another").unwrap();
+        assert_eq!(cover(), first);
+        std::fs::write(dir.path().join("2.jpg"), "another").unwrap();
+        assert_ne!(cover(), first);
     }
 }

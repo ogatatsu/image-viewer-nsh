@@ -1,7 +1,7 @@
 //! What the window shows and what is remembered, shared by its screens.
 use crate::data::library::{self, Item};
 use crate::data::loader::Loader;
-use crate::data::store::{self, Favorites, Paths, Record, Reading, Settings};
+use crate::data::store::{self, Favorites, Paths, Record, Reading, Settings, Turns};
 use crate::data::thumbs::{self, Thumbs};
 use crate::data::trash::{self, Failure, Plan};
 use crate::data::archive;
@@ -13,6 +13,8 @@ use nsh_core::prelude::*;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 #[derive(Debug, Clone, PartialEq)]
@@ -40,10 +42,16 @@ struct Kept {
     thumbs: Thumbs,
     readers: HashMap<u64, Reader>,
     next: u64,
-    scan: u64,
+    /// The number of the latest scan.
+    scan: Arc<AtomicU64>,
+    /// Keeping what a scan found.
+    keeping: Turns,
+    saves: u64,
+    saving: Turns,
     save: async_channel::Sender<()>,
     scans: async_channel::Sender<Scan>,
-    deletes: async_channel::Sender<Vec<Item>>,
+    /// The books, and the shelf they were chosen on.
+    deletes: async_channel::Sender<(Vec<Item>, Option<u64>)>,
     /// Books to open in another app.
     outside: async_channel::Sender<PathBuf>,
     /// Where a run without a data directory (a test) keeps its files.
@@ -131,9 +139,13 @@ fn about(books: &[Item], plans: &[Plan]) -> String {
         parts.push(listed(books.iter().map(|b| b.name.as_str())))
     }
     parts.push("ファイルをWindowsのごみ箱へ移します。ごみ箱から元に戻せます。".into());
+    for plan in plans.iter().filter(|p| !p.is_folder && p.files.len() > 1) {
+        let name = library::name(&plan.book);
+        parts.push(format!("「{name}」は分割RARのため、{}個のファイルをまとめて移します。", plan.files.len()))
+    }
     // The pictures that go with their folder, or out of it.
     let count = |keeps: bool| {
-        plans.iter().filter(|p| p.keeps_folder == keeps).filter_map(|p| p.pictures).reduce(|a, b| a + b)
+        plans.iter().filter(|p| p.keeps_folder == keeps).filter_map(|p| p.pictures()).reduce(|a, b| a + b)
     };
     if let Some(n) = count(false) {
         parts.push(format!("画像フォルダは、中の画像{n}枚ごとフォルダ全体を移します。"))
@@ -154,7 +166,7 @@ impl State {
         let (save, saves) = async_channel::unbounded();
         let (scans, scanned) = async_channel::unbounded::<Scan>();
         let (outside, to_open) = async_channel::unbounded::<PathBuf>();
-        let (deletes, to_delete) = async_channel::unbounded::<Vec<Item>>();
+        let (deletes, to_delete) = async_channel::unbounded::<(Vec<Item>, Option<u64>)>();
         // Earlier versions kept how far a book was read: that is not to stay.
         let old = std::fs::read_to_string(paths.reading()).is_ok_and(|r| r.contains("\"pages\""));
         let mut unread = vec![];
@@ -187,7 +199,10 @@ impl State {
                 thumbs: Thumbs::new(covers_in),
                 readers: HashMap::new(),
                 next: 1,
-                scan: 0,
+                scan: Arc::default(),
+                keeping: Turns::default(),
+                saves: 0,
+                saving: Turns::default(),
                 save,
                 scans,
                 deletes,
@@ -220,9 +235,10 @@ impl State {
         });
         spawn(async move {
             while let Ok(scan) = scanned.recv().await {
-                if s.kept.with(|k| k.scan) != scan.number {
+                if s.kept.with(|k| k.scan.load(Ordering::Relaxed)) != scan.number {
                     continue;
                 }
+                s.keep(scan.number, scan.items.clone());
                 batch(|| {
                     s.scanning.set(false);
                     s.missing.set(scan.missing);
@@ -233,8 +249,8 @@ impl State {
         // Here rather than where it was asked for: the button that asks goes
         // away before the work is done, and its tasks with it.
         spawn(async move {
-            while let Ok(books) = to_delete.recv().await {
-                s.ask_and_delete(books).await;
+            while let Ok((books, from)) = to_delete.recv().await {
+                s.ask_and_delete(books, from).await;
                 s.deleting.set(false)
             }
         });
@@ -287,11 +303,18 @@ impl State {
         let settings = self.settings.get_untracked();
         let reading = self.reading.with_untracked(|r| r.clone());
         let favorites = self.favorites.with_untracked(|f| f.clone());
+        let (turn, saving) = self.kept.with(|k| {
+            k.saves += 1;
+            (k.saves, k.saving.clone())
+        });
+        // One at a time: a save under way ends before the last one is made.
         let write = move || {
-            let free = |path: &PathBuf| !unread.contains(path);
-            Some(paths.favorites()).filter(free).inspect(|p| store::save(p, &favorites));
-            Some(paths.settings()).filter(free).inspect(|p| store::save(p, &settings));
-            Some(paths.reading()).filter(free).inspect(|p| store::save(p, &reading));
+            saving.take(turn, || {
+                let free = |path: &PathBuf| !unread.contains(path);
+                Some(paths.favorites()).filter(free).inspect(|p| store::save(p, &favorites));
+                Some(paths.settings()).filter(free).inspect(|p| store::save(p, &settings));
+                Some(paths.reading()).filter(free).inspect(|p| store::save(p, &reading));
+            })
         };
         if wait { write() } else { drop(blocking(write)) }
     }
@@ -326,10 +349,8 @@ impl State {
     pub fn rescan(self) {
         let folders = self.settings.with_untracked(|s| s.folders.clone());
         let old = self.items.with_untracked(|i| i.to_vec());
-        let (number, paths, send) = self.kept.with(|k| {
-            k.scan += 1;
-            (k.scan, k.paths.clone(), k.scans.clone())
-        });
+        let (number, send) =
+            self.kept.with(|k| (k.scan.fetch_add(1, Ordering::Relaxed) + 1, k.scans.clone()));
         self.scanning.set(true);
         std::thread::spawn(move || {
             let mut seen = HashSet::new();
@@ -342,19 +363,29 @@ impl State {
                 });
                 items.extend(found.into_iter().filter(|i| seen.insert(i.path.clone())));
             }
-            store::save(&paths.shelf(), &items);
-            let used: HashSet<_> = items
-                .iter()
-                .map(|i| thumbs::file(&paths.thumbs(), &i.path, i.modified, i.size))
-                .collect();
             let _ = send.try_send(Scan { number, items, missing });
+        });
+    }
+    /// Remembers what the latest scan found, and removes the thumbnails of
+    /// what is no longer there.
+    fn keep(self, number: u64, items: Vec<Item>) {
+        let (paths, latest, keeping) =
+            self.kept.with(|k| (k.paths.clone(), k.scan.clone(), k.keeping.clone()));
+        let work = move || {
+            store::save(&paths.shelf(), &items);
+            let used: HashSet<_> = items.iter().map(|i| thumbs::file(&paths.thumbs(), i)).collect();
             for entry in std::fs::read_dir(paths.thumbs()).into_iter().flatten().flatten() {
+                // Another scan may find books that these are not all of.
+                if latest.load(Ordering::Relaxed) != number {
+                    break;
+                }
                 let file = entry.path();
                 if file.extension().is_some_and(|e| e == "jpg") && !used.contains(&file) {
                     let _ = std::fs::remove_file(file);
                 }
             }
-        });
+        };
+        std::thread::spawn(move || keeping.take(number, work));
     }
     pub fn add_folders(self, folders: Vec<PathBuf>) {
         let new: Vec<_> = self.settings.with_untracked(|s| {
@@ -393,8 +424,7 @@ impl State {
         }
     }
     pub fn cover_file(self, item: &Item) -> PathBuf {
-        self.kept
-            .with(|k| thumbs::file(&k.paths.thumbs(), &item.path, item.modified, item.size))
+        self.kept.with(|k| thumbs::file(&k.paths.thumbs(), item))
     }
     fn request(self, item: &Item) -> thumbs::Request {
         thumbs::Request { book: item.path.clone(), file: self.cover_file(item) }
@@ -439,24 +469,25 @@ impl State {
 
     // Deleting.
 
-    /// Asks, and moves the books' files to the Recycle Bin.
-    pub fn delete(self, books: Vec<Item>) {
+    /// Asks, and moves the books' files to the Recycle Bin. `from` is the
+    /// shelf they were chosen on, if they were.
+    pub fn delete(self, books: Vec<Item>, from: Option<u64>) {
         if books.is_empty() || self.deleting.get_untracked() {
             return;
         }
         self.deleting.set(true);
         self.kept.with(|k| {
-            let _ = k.deletes.try_send(books);
+            let _ = k.deletes.try_send((books, from));
         })
     }
-    async fn ask_and_delete(self, books: Vec<Item>) {
+    async fn ask_and_delete(self, books: Vec<Item>, from: Option<u64>) {
         let registered = self.settings.with_untracked(|s| s.folders.clone());
         let paths: Vec<_> = books.iter().map(|b| b.path.clone()).collect();
         let look = move || paths.iter().map(|p| trash::plan(p, &registered)).collect::<Vec<_>>();
         let Ok(plans) = blocking(look).await else { return };
         let title = match &books[..] {
             // One picture opened by itself is its whole folder too.
-            [one] if let Some(n) = plans[0].pictures => {
+            [one] if let Some(n) = plans[0].pictures() => {
                 format!("「{}」の画像{n}枚を削除しますか？", one.name)
             }
             [one] => format!("「{}」を削除しますか？", one.name),
@@ -489,7 +520,7 @@ impl State {
                 *i = Rc::new(i.iter().filter(|i| !gone.contains(&i.path)).cloned().collect())
             });
             for shelf in self.shelves.get_untracked() {
-                shelf.forget(&gone, failed.is_empty())
+                shelf.forget(&gone, failed.is_empty() && from == Some(shelf.id))
             }
             // What is still there opens again.
             for tab in open.iter().filter(|t| failed.iter().any(|(b, _)| same(&b.path, &t.path))) {
@@ -499,11 +530,17 @@ impl State {
         self.rescan();
         if !failed.is_empty() {
             let names = listed(failed.iter().map(|(b, _)| b.name.as_str()));
-            let why = if failed.iter().any(|(_, f)| *f == Failure::NoBin) {
-                "ごみ箱を使えないドライブにあるため、完全に消えてしまわないよう削除を中止しました。"
-            } else {
-                "ほかのアプリで開いているか、削除する権限がない可能性があります。"
-            };
+            let why = [
+                (Failure::NoBin, "ごみ箱を使えないドライブにあるため、完全に消えてしまわないよう削除を中止しました。"),
+                (Failure::Away, "ドライブがつながっていません。つなぎ直してから、もう一度お試しください。"),
+                (Failure::Other, "ほかのアプリで開いているか、削除する権限がない可能性があります。"),
+            ];
+            let why: Vec<_> = why
+                .into_iter()
+                .filter(|(kind, _)| failed.iter().any(|(_, f)| f == kind))
+                .map(|(_, why)| why)
+                .collect();
+            let why = why.join("\n");
             let _ = nsh_base::alert_dialog()
                 .title(format!("{}冊を削除できませんでした", failed.len()))
                 .description(format!("{names}\n\n{why}"))
@@ -579,8 +616,13 @@ impl State {
         let open = self.tabs.with_untracked(|t| t.iter().find(|t| same(&t.path, path)).cloned());
         let id = match open {
             Some(tab) => {
-                if let (Some(at), Some(reader)) = (at, self.reader_of(tab.id)) {
-                    reader.go_to_name(&at)
+                match (at, self.reader_of(tab.id)) {
+                    (Some(at), Some(reader)) => reader.go_to_name(&at),
+                    // Opened just now, together with this one.
+                    (Some(at), None) => self.tabs.update(|t| {
+                        t.iter_mut().filter(|t| t.id == tab.id).for_each(|t| t.at = Some(at.clone()))
+                    }),
+                    _ => {}
                 }
                 tab.id
             }
