@@ -53,7 +53,11 @@ pub struct Reader {
     rtl: Signal<bool>,
     cover_alone: Signal<bool>,
     /// The room for the pages in device pixels, now and once it rests.
-    area: Signal<(u32, u32)>,
+    /// The stage, in points.
+    stage: Signal<(f32, f32)>,
+    /// The same in device pixels, which another scale changes too: the
+    /// window says its own only after the first layout.
+    area: Memo<(u32, u32)>,
     rested: Signal<(u32, u32)>,
     scale: Memo<f32>,
     spreads: Memo<Rc<Vec<Spread>>>,
@@ -87,6 +91,8 @@ impl Reader {
             let double = state.settings.with(|s| s.double);
             Rc::new(pair(&sizes.get(), double, cover_alone.get()))
         });
+        let stage = signal((0., 0.));
+        let scale = computed(move || window.state().map_or(1., |s| s.scale_factor).max(0.5));
         let last = stored(None);
         let shown = computed(move || {
             let to = spreads.with(|s| place_of(s, page.get()));
@@ -105,9 +111,13 @@ impl Reader {
             shown,
             rtl: signal(record.rtl),
             cover_alone,
-            area: signal((0, 0)),
+            stage,
+            area: computed(move || {
+                let ((w, h), scale) = (stage.get(), scale.get());
+                ((w * scale).round() as u32, (h * scale).round() as u32)
+            }),
             rested: signal((0, 0)),
-            scale: computed(move || window.state().map_or(1., |s| s.scale_factor).max(0.5)),
+            scale,
             spreads,
             active: computed(move || state.active.get() == Some(id)),
             pictures: signal_with(HashMap::new(), SignalEquals::Never),
@@ -388,27 +398,28 @@ pub fn book_view(state: State, tab: Tab) -> View {
 /// The pages, and what a pointer on them does.
 fn stage(r: Reader) -> View {
     let layout = move |b: &Bounds<Points>| {
-        let scale = r.scale.get_untracked();
-        let px = |p: Points| (f32::from(p) * scale).round() as u32;
-        let area = (px(b.size.width), px(b.size.height));
+        let size = (f32::from(b.size.width), f32::from(b.size.height));
         // A tab behind has no size.
-        if area.0 == 0 || area.1 == 0 {
+        if size.0 >= 1. && size.1 >= 1. {
+            r.stage.set(size)
+        }
+    };
+    effect(move || {
+        let area = r.area.get();
+        if area.0 == 0 {
             return;
         }
-        batch(|| {
-            r.area.set(area);
-            if r.rested.get_untracked().0 == 0 {
-                r.rested.set(area)
-            } else {
-                set_timeout(REST, move || {
-                    if r.area.get_untracked() == area {
-                        r.rested.set(area)
-                    }
-                });
-            }
-        })
-    };
-    let half = move || r.area.get_untracked().0 as f32 / r.scale.get_untracked() / 2.;
+        if r.rested.get_untracked().0 == 0 {
+            r.rested.set(area)
+        } else {
+            set_timeout(REST, move || {
+                if r.area.get_untracked() == area {
+                    r.rested.set(area)
+                }
+            });
+        }
+    });
+    let half = move || r.stage.get_untracked().0 / 2.;
     view()
         .overflow_hidden()
         .bg(ui::stage_bg)
@@ -443,7 +454,7 @@ fn stage(r: Reader) -> View {
                 return;
             }
             let y = f32::from(e.position.y);
-            let end = r.area.get_untracked().1 as f32 / r.scale.get_untracked() - y;
+            let end = r.stage.get_untracked().1 - y;
             if y.min(end) <= EDGE {
                 r.peek.set(true)
             } else if y.min(end) > AWAY {

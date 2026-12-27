@@ -451,13 +451,24 @@ fn bin() -> &'static Path {
     nsh_app_image_viewer_nsh::data::trash::STAND_IN
         .get_or_init(|| tempfile::tempdir().unwrap().keep())
 }
-/// Answers the question once it shows: it comes a moment after the step that
-/// asks, as the files are looked at first.
-fn answer(app: &mut Headless, title: &str, button: &str) -> Test {
+fn asked(app: &mut Headless) -> Test {
     let end = std::time::Instant::now() + Duration::from_secs(5);
     while app.pending_dialog().is_none() && std::time::Instant::now() < end {
         app.wait(Duration::from_millis(20))?;
     }
+    Ok(())
+}
+/// Whether the question has `text`, once it shows.
+fn says(app: &mut Headless, text: &str) -> Test {
+    asked(app)?;
+    let about = format!("{:?}", app.pending_dialog());
+    assert!(about.contains(text), "{about}");
+    Ok(())
+}
+/// Answers the question once it shows: it comes a moment after the step that
+/// asks, as the files are looked at first.
+fn answer(app: &mut Headless, title: &str, button: &str) -> Test {
+    asked(app)?;
     let asked = app.pending_dialog().and_then(|d| d.title.clone());
     assert_eq!(asked.as_deref(), Some(title));
     app.answer_dialog(DialogAnswer::Press(button.into()))
@@ -562,6 +573,34 @@ fn the_open_book_is_deleted_from_the_reader() -> Test {
     assert!(!library.path().join("3乙.zip").exists());
     assert!(library.path().join("4丙.zip").exists());
     Ok(())
+}
+/// One picture opened by itself is its whole folder: how many go is said.
+#[test]
+fn deleting_an_opened_picture_says_how_many_go() -> Test {
+    bin();
+    let library = library();
+    let folder = tempfile::tempdir().unwrap();
+    let pictures = folder.path().join("写真");
+    std::fs::create_dir_all(&pictures).unwrap();
+    for n in 1..=3 {
+        std::fs::write(pictures.join(format!("{n}.jpg")), jpeg(70, 100)).unwrap();
+    }
+    let mut app = shelf(&library)?;
+    app.answer_dialogs_myself();
+    app.on_open_dialog(vec![pictures.join("2.jpg")])?;
+    app.press_key("ctrl+o")?;
+    app.wait_for("label:写真")?;
+    app.wait_for("2-3 / 3")?;
+    app.press_key("delete")?;
+    says(&mut app, "中の画像3枚ごとフォルダ全体を移します。")?;
+    answer(&mut app, "「写真」の画像3枚を削除しますか？", "キャンセル")?;
+    app.wait(Duration::from_millis(200))?;
+    assert!(pictures.join("2.jpg").exists());
+    // With something else in it, the folder stays.
+    std::fs::write(pictures.join("メモ.txt"), "x").unwrap();
+    app.press_key("delete")?;
+    says(&mut app, "フォルダを残して中の画像3枚だけを移します。")?;
+    answer(&mut app, "「写真」の画像3枚を削除しますか？", "キャンセル")
 }
 #[test]
 fn a_menu_deletes_one_book() -> Test {

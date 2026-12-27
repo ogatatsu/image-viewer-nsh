@@ -30,6 +30,10 @@ fn walk(dir: &Path, depth: usize, out: &mut Vec<Item>) {
     for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
         let (path, Ok(kind)) = (entry.path(), entry.file_type()) else { continue };
         if kind.is_dir() {
+            // What was deleted from the drive is not on the shelf.
+            if entry.file_name().eq_ignore_ascii_case("$RECYCLE.BIN") {
+                continue;
+            }
             walk(&path, depth + 1, out);
         } else if archive::is_archive(&path) {
             out.extend(item(&path));
@@ -74,7 +78,7 @@ mod tests {
             std::fs::create_dir_all(p.parent().unwrap()).unwrap();
             std::fs::write(p, "x").unwrap();
         };
-        for p in ["a.zip", "s/第1巻.cbz", "s/v2/1.jpg", "s/v2/2.jpg", "s/notes.txt", "t/x.txt"] {
+        for p in ["a.zip", "s/第1巻.cbz", "s/v2/1.jpg", "s/v2/2.jpg", "s/notes.txt", "t/x.txt", "$Recycle.Bin/S-1-5/$R1.zip"] {
             at(p);
         }
         let mut names: Vec<_> = scan(dir.path()).unwrap().into_iter().map(|i| i.name).collect();

@@ -125,17 +125,21 @@ fn listed<'a>(names: impl ExactSizeIterator<Item = &'a str>) -> String {
     lines.join("\n")
 }
 /// What deleting them does.
-fn about(books: &[Item], plans: &[Plan], whole_folder: bool) -> String {
+fn about(books: &[Item], plans: &[Plan]) -> String {
     let mut parts = vec![];
     if books.len() > 1 {
         parts.push(listed(books.iter().map(|b| b.name.as_str())))
     }
     parts.push("ファイルをWindowsのごみ箱へ移します。ごみ箱から元に戻せます。".into());
-    if whole_folder {
-        parts.push("画像フォルダは、中の画像ごとフォルダ全体を移します。".into())
+    // The pictures that go with their folder, or out of it.
+    let count = |keeps: bool| {
+        plans.iter().filter(|p| p.keeps_folder == keeps).filter_map(|p| p.pictures).reduce(|a, b| a + b)
+    };
+    if let Some(n) = count(false) {
+        parts.push(format!("画像フォルダは、中の画像{n}枚ごとフォルダ全体を移します。"))
     }
-    if plans.iter().any(|p| p.keeps_folder) {
-        parts.push("ほかのファイルも入っている画像フォルダは、フォルダを残して中の画像だけを移します。".into())
+    if let Some(n) = count(true) {
+        parts.push(format!("ほかのファイルも入っている画像フォルダは、フォルダを残して中の画像{n}枚だけを移します。"))
     }
     parts.join("\n\n")
 }
@@ -448,19 +452,19 @@ impl State {
     async fn ask_and_delete(self, books: Vec<Item>) {
         let registered = self.settings.with_untracked(|s| s.folders.clone());
         let paths: Vec<_> = books.iter().map(|b| b.path.clone()).collect();
-        let look = move || {
-            let plans: Vec<_> = paths.iter().map(|p| trash::plan(p, &registered)).collect();
-            let whole = plans.iter().zip(&paths).any(|(p, path)| !p.keeps_folder && path.is_dir());
-            (plans, whole)
-        };
-        let Ok((plans, whole)) = blocking(look).await else { return };
+        let look = move || paths.iter().map(|p| trash::plan(p, &registered)).collect::<Vec<_>>();
+        let Ok(plans) = blocking(look).await else { return };
         let title = match &books[..] {
+            // One picture opened by itself is its whole folder too.
+            [one] if let Some(n) = plans[0].pictures => {
+                format!("「{}」の画像{n}枚を削除しますか？", one.name)
+            }
             [one] => format!("「{}」を削除しますか？", one.name),
             many => format!("{}冊を削除しますか？", many.len()),
         };
         let answer = nsh_base::alert_dialog()
             .title(title)
-            .description(about(&books, &plans, whole))
+            .description(about(&books, &plans))
             .cancel("cancel", "キャンセル")
             .destructive("delete", "ごみ箱へ移す")
             .close_on_escape(true)

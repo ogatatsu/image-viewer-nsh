@@ -5,7 +5,7 @@ use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::os::windows::fs::FileExt;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 
 pub const PICTURES: [&str; 14] = [
@@ -18,6 +18,8 @@ pub const EXTENSIONS: [&str; 6] = ["zip", "cbz", "rar", "cbr", "7z", "cb7"];
 #[link(name = "advapi32")]
 unsafe extern "system" {}
 
+/// The error of a book that needs a password.
+const LOCKED: &str = "password protected";
 /// One page never needs more; a crafted archive could claim to.
 const MAX_PAGE: u64 = 512 << 20;
 
@@ -102,11 +104,13 @@ impl Seek for SharedFile {
 type Zip = zip::ZipArchive<SharedFile>;
 
 /// The pages of a compressed stream that only reads from its start (solid
-/// RAR, 7z): one thread unpacks them in stream order into a folder of the
-/// cache, and readers wait for the page they want.
+/// RAR, 7z): one thread unpacks them in stream order into a file of the
+/// cache, and readers wait for the page they want. Windows deletes the file
+/// as it is closed, so also with the app, however that ends.
 struct Spool {
-    dir: PathBuf,
-    state: Mutex<Vec<Option<Result<(), String>>>>,
+    file: File,
+    /// Where each page is in the file, once it is: from where, and its length.
+    state: Mutex<Vec<Option<Result<(u64, usize), String>>>>,
     ready: Condvar,
     closed: AtomicBool,
 }
@@ -116,15 +120,9 @@ impl Spool {
         root: &Path,
         unpack: impl FnOnce(&Spool) -> Result<(), String> + Send + 'static,
     ) -> io::Result<Arc<Self>> {
-        static NEXT: AtomicU64 = AtomicU64::new(0);
-        let dir = root.join(format!(
-            "{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
-        std::fs::create_dir_all(&dir)?;
+        std::fs::create_dir_all(root)?;
         let spool = Arc::new(Self {
-            dir,
+            file: tempfile::tempfile_in(root)?,
             state: Mutex::new(vec![None; pages]),
             ready: Condvar::new(),
             closed: AtomicBool::new(false),
@@ -140,11 +138,21 @@ impl Spool {
         })?;
         Ok(spool)
     }
-    fn file(&self, page: usize) -> PathBuf {
-        self.dir.join(page.to_string())
-    }
+    /// Adds a page at the end of the file. Only the unpacking thread does.
     fn put(&self, page: usize, bytes: &[u8]) {
-        let result = std::fs::write(self.file(page), bytes).map_err(|e| e.to_string());
+        let end = self.state.lock().unwrap().iter().flatten().flatten().map(|(at, n)| at + *n as u64).max();
+        let start = end.unwrap_or(0);
+        let write = || {
+            let mut done = 0;
+            while done < bytes.len() {
+                match self.file.seek_write(&bytes[done..], start + done as u64)? {
+                    0 => return Err(io::ErrorKind::WriteZero.into()),
+                    n => done += n,
+                }
+            }
+            Ok((start, done))
+        };
+        let result = write().map_err(|e: io::Error| e.to_string());
         self.state.lock().unwrap()[page] = Some(result);
         self.ready.notify_all();
     }
@@ -153,46 +161,40 @@ impl Spool {
     }
     fn read(&self, page: usize) -> Result<Vec<u8>, String> {
         let mut state = self.state.lock().unwrap();
-        loop {
+        let (start, len) = loop {
             match &state[page] {
-                Some(Ok(())) => break,
-                Some(Err(e)) => return Err(e.clone()),
+                Some(at) => break at.clone()?,
                 None => state = self.ready.wait(state).unwrap(),
             }
-        }
+        };
         drop(state);
-        std::fs::read(self.file(page)).map_err(|e| e.to_string())
+        let (mut bytes, mut done) = (vec![0; len], 0);
+        while done < len {
+            match self.file.seek_read(&mut bytes[done..], start + done as u64) {
+                Ok(0) => return Err("the unpacked page is cut off".into()),
+                Ok(n) => done += n,
+                Err(e) => return Err(e.to_string()),
+            }
+        }
+        Ok(bytes)
     }
 }
-/// Dropped with the last reader: stops the unpacking; the folder goes once
-/// its thread has let go of it.
+/// Dropped with the last reader: stops the unpacking, whose thread holds the
+/// file until then.
 struct SpoolHandle(Arc<Spool>);
 impl Drop for SpoolHandle {
     fn drop(&mut self) {
-        self.0.closed.store(true, Ordering::Relaxed);
-        let spool = self.0.clone();
-        std::thread::spawn(move || {
-            while Arc::strong_count(&spool) > 1 {
-                std::thread::sleep(std::time::Duration::from_millis(20));
-            }
-            let _ = std::fs::remove_dir_all(&spool.dir);
-        });
+        self.0.closed.store(true, Ordering::Relaxed)
     }
 }
-/// Removes what an earlier run that ended early left unpacked. Folders of
-/// processes still running are in use and stay.
+/// Removes what earlier versions, or a power cut, left unpacked. A file in
+/// use cannot be deleted, and stays.
 pub fn clear_spools(root: &Path) {
-    let own = format!("{}-", std::process::id());
     for entry in std::fs::read_dir(root).into_iter().flatten().flatten() {
-        let old = entry
-            .metadata()
-            .and_then(|m| m.modified())
-            .ok()
-            .and_then(|t| t.elapsed().ok())
-            .is_some_and(|age| age.as_secs() > 24 * 3600);
-        if old && !entry.file_name().to_string_lossy().starts_with(&own) {
-            let _ = std::fs::remove_dir_all(entry.path());
-        }
+        let _ = match entry.file_type() {
+            Ok(t) if t.is_dir() => std::fs::remove_dir_all(entry.path()),
+            _ => std::fs::remove_file(entry.path()),
+        };
     }
 }
 
@@ -226,8 +228,17 @@ impl Book {
         match &magic[..n] {
             m if m.starts_with(b"Rar!") => Self::rar(path, spools),
             m if m.starts_with(b"7z\xBC\xAF\x27\x1C") => Self::seven(path, spools),
-            _ => Self::zip(path),
+            _ => {
+                let book = Self::zip(path)?;
+                if book.is_locked() { Err(LOCKED.into()) } else { Ok(book) }
+            }
         }
+    }
+    /// Whether no page of a ZIP can be read without a password.
+    fn is_locked(&self) -> bool {
+        let Source::Zip(index, _, archive) = &self.source else { return false };
+        !index.is_empty()
+            && index.iter().all(|i| archive.by_index_data(*i).is_ok_and(|e| e.encrypted()))
     }
     pub fn len(&self) -> usize {
         self.names.len()
@@ -288,7 +299,10 @@ impl Book {
     }
 
     fn seven(path: &Path, spools: &Path) -> Result<Self, String> {
-        let (names, entries) = seven_pages(path)?;
+        let (names, entries, locked) = seven_pages(path)?;
+        if locked {
+            return Err(LOCKED.into());
+        }
         let (path, count) = (path.to_owned(), names.len());
         let spool = Spool::start(count, spools, move |spool| {
             seven_each(&path, |name, read| {
@@ -388,7 +402,7 @@ pub fn cover(path: &Path) -> Result<Vec<u8>, String> {
             return found.ok_or_else(|| "missing in the archive".into());
         }
         if magic[..n].starts_with(b"7z\xBC\xAF\x27\x1C") {
-            let (_, entries) = seven_pages(path)?;
+            let (_, entries, _) = seven_pages(path)?;
             let first = entries.first().ok_or("no pictures")?;
             let file = SharedFile::open(path).map_err(|e| e.to_string())?;
             let mut reader = sevenz_rust2::ArchiveReader::new(file, sevenz_rust2::Password::empty())
@@ -499,7 +513,7 @@ fn rar_pages(path: &Path) -> Result<(Vec<String>, Vec<PathBuf>, bool), String> {
         let entry = entry.map_err(|e| e.to_string())?;
         let name = entry.filename.to_string_lossy().replace('\\', "/");
         if entry.is_encrypted() {
-            return Err("password protected".into());
+            return Err(LOCKED.into());
         }
         if entry.is_file() && is_picture(&name) {
             pages.push((name, entry.filename));
@@ -510,8 +524,17 @@ fn rar_pages(path: &Path) -> Result<(Vec<String>, Vec<PathBuf>, bool), String> {
     Ok((names, entries, solid))
 }
 
-fn seven_pages(path: &Path) -> Result<(Vec<String>, Vec<String>), String> {
-    let archive = sevenz_rust2::Archive::open(path).map_err(|e| e.to_string())?;
+/// A 7z's pages in reading order: their names, their entries, and whether
+/// it needs a password.
+fn seven_pages(path: &Path) -> Result<(Vec<String>, Vec<String>, bool), String> {
+    let archive = sevenz_rust2::Archive::open(path).map_err(|e| {
+        let e = e.to_string();
+        // Its list of files is encrypted too.
+        if e.contains("AES256") { LOCKED.into() } else { e }
+    })?;
+    let aes = sevenz_rust2::EncoderMethod::ID_AES256_SHA256;
+    let locked =
+        archive.blocks.iter().flat_map(|b| &b.coders).any(|c| c.encoder_method_id() == aes);
     let mut pages: Vec<(String, String)> = archive
         .files
         .iter()
@@ -520,7 +543,8 @@ fn seven_pages(path: &Path) -> Result<(Vec<String>, Vec<String>), String> {
         .filter(|(n, _)| is_picture(n))
         .collect();
     pages.sort_by(|a, b| natural::compare(&a.0, &b.0));
-    Ok(pages.into_iter().unzip())
+    let (names, entries) = pages.into_iter().unzip();
+    Ok((names, entries, locked))
 }
 fn seven_each(
     path: &Path,
@@ -646,6 +670,10 @@ pub mod tests {
         assert_eq!(book.read(11).unwrap(), b"page 12");
         assert_eq!(book.read(0).unwrap(), b"page 1");
         assert_eq!(cover(&path).unwrap(), b"page 1");
+        assert!(std::fs::read_dir(&spools).unwrap().next().is_some());
+        // What runs beside it does not take it away.
+        clear_spools(&spools);
+        assert_eq!(book.read(5).unwrap(), b"page 6");
         drop(book);
         for _ in 0..100 {
             if std::fs::read_dir(&spools).unwrap().next().is_none() {
@@ -654,6 +682,33 @@ pub mod tests {
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
         panic!("the unpacked pages stayed");
+    }
+    #[test]
+    fn what_earlier_versions_left_unpacked_goes() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("12-0")).unwrap();
+        std::fs::write(dir.path().join("12-0/3"), "page").unwrap();
+        clear_spools(dir.path());
+        assert!(std::fs::read_dir(dir.path()).unwrap().next().is_none());
+    }
+    #[test]
+    fn a_zip_with_a_password_says_so() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.zip");
+        write_zip(&path, &[(b"1.jpg", b"one"), (b"2.jpg", b"two")]);
+        // The flag of each entry, here and in the index.
+        let mut bytes = std::fs::read(&path).unwrap();
+        for i in 0..bytes.len() - 4 {
+            match &bytes[i..i + 4] {
+                b"PK\x03\x04" => bytes[i + 6] |= 1,
+                b"PK\x01\x02" => bytes[i + 8] |= 1,
+                _ => {}
+            }
+        }
+        std::fs::write(&path, bytes).unwrap();
+        assert_eq!(Book::open(&path, dir.path()).err().as_deref(), Some(LOCKED));
+        assert!(cover(&path).is_err());
+        assert_eq!(facts(&path).unwrap().pages, 2);
     }
     #[test]
     fn broken_archives_are_errors() {

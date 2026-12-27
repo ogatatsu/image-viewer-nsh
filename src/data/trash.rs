@@ -11,6 +11,8 @@ pub struct Plan {
     pub files: Vec<PathBuf>,
     /// The book is a folder that stays, for what else is in it.
     pub keeps_folder: bool,
+    /// How many pictures go, of a folder.
+    pub pictures: Option<usize>,
 }
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Failure {
@@ -36,7 +38,7 @@ fn is_litter(name: &str) -> bool {
 /// nothing but the book's pictures and is not one of the `registered`: other
 /// books, or the whole library, may be under it.
 pub fn plan(book: &Path, registered: &[PathBuf]) -> Plan {
-    let whole = Plan { book: book.into(), files: vec![book.into()], keeps_folder: false };
+    let whole = Plan { book: book.into(), files: vec![book.into()], keeps_folder: false, pictures: None };
     if !book.is_dir() {
         return Plan { files: volumes(book), ..whole };
     }
@@ -60,6 +62,7 @@ pub fn plan(book: &Path, registered: &[PathBuf]) -> Plan {
             }
         }
     }
+    let whole = Plan { pictures: Some(files.len()), ..whole };
     if only_pictures { whole } else { Plan { files, keeps_folder: true, ..whole } }
 }
 /// The files of an archive: a split RAR has more than the one it shows as.
@@ -286,6 +289,7 @@ mod tests {
         let of = |p: &str| plan(&dir.path().join(p), &root);
         assert_eq!(of("a").files, [dir.path().join("a")]);
         assert!(!of("a").keeps_folder);
+        assert_eq!((of("a").pictures, of("b").pictures), (Some(1), Some(2)));
         assert_eq!(names(&of("b")), ["1.jpg", "2.png"]);
         assert_eq!(names(&of("c")), ["1.jpg"]);
         assert_eq!(names(&of("d")), ["1.jpg"]);
@@ -307,5 +311,6 @@ mod tests {
         assert_eq!(of("x.part1.rar"), ["x.part1.rar", "x.part10.rar", "x.part2.rar"]);
         assert_eq!(of("x.rar"), ["x.r00", "x.r01", "x.rar"]);
         assert_eq!(of("x.zip"), ["x.zip"]);
+        assert_eq!(plan(&dir.path().join("x.zip"), &[]).pictures, None);
     }
 }
