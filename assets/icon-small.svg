@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <!-- icon.svg with fewer and bolder shapes, on a grid of 16, for under 48 pixels. -->
+  <defs>
+    <linearGradient id="tile" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#4a92ff"/>
+      <stop offset="1" stop-color="#1450c8"/>
+    </linearGradient>
+  </defs>
+  <rect x="0" y="0" width="1024" height="1024" rx="192" fill="url(#tile)"/>
+  <path d="M128 192 H448 L512 256 L576 192 H896 V768 H576 L512 832 L448 768 H128 Z" fill="#ffffff"/>
+  <path d="M192 256 H448 V448 H192 Z" fill="#7fb0ff"/>
+  <path d="M192 512 H448 V704 H192 Z" fill="#ffc531"/>
+  <path d="M576 256 H832 V704 H576 Z" fill="#14213d"/>
+  <ellipse cx="704" cy="480" rx="80" ry="128" fill="#ffffff"/>
+</svg>

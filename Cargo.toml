@@ -29,7 +29,12 @@ windows = { version = "0.62", features = ["Win32_Graphics_Imaging", "Win32_Syste
 # What `windows::core::implement` writes names it.
 windows-core = "0.62"
 
+[build-dependencies]
+embed-resource = "3"
+
 [dev-dependencies]
+# Draws the icon (examples/make_icon.rs); the version NSH draws SVG with.
+resvg = { version = "0.51", default-features = false }
 sevenz-rust2 = { version = "0.30", features = ["compress"] }
 nsh-engine = { version = "0.11", default-features = false }
 nsh-testing = { version = "0.11", default-features = false }

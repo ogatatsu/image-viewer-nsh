@@ -3,6 +3,7 @@
   "id": "com.ogata.image-viewer-nsh",
   "version": "0.1.0",
   "build": 1,
+  "icon": "assets/icon.svg",
   "singleInstance": true,
   "rust": ".",
   "root": "App",

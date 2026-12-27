@@ -126,6 +126,11 @@ cargo run --example sample_library -- D:\sample-library
 - `src/data` 画面に依存しない部分（アーカイブ、画像、先読み、サムネイル、保存）
 - `src/ui` 部品、`src/shelf.rs` 本棚、`src/tab.rs` 本棚タブごとの状態、`src/keys.rs` 操作とキーの対応、`src/shortcuts.rs` その設定画面、`src/details.rs` 本棚の詳細、`src/reader.rs` ビューア
 - `DESIGN.md` 見た目と動きの決まり
+- `assets` アプリのアイコン。`icon.svg` が元の絵で、48 ピクセル未満には簡略にした `icon-small.svg` を使います。絵を変えたら、次のコマンドで `icon.ico` を作り直します。
+
+```powershell
+cargo run --example make_icon
+```
 
 RAR の展開には UnRAR のソースを使っています。UnRAR のライセンスにより、
 RAR 圧縮ソフトを作る目的には使えません。

@@ -16,6 +16,9 @@ choice, and is as it was left when it shows again.
 - Sizes come from `ui::size`: 4 point steps, 28 point controls, 13 point
   text, 6 point corners (4 inside a padded control).
 - One icon family, Lucide, drawn by `ui::icon`.
+- The app's own icon is an open manga on the blue of `mark`: panels cut by
+  slanted gutters, and a shout in focus lines. Under 48 pixels it is drawn
+  anew with fewer shapes on whole pixels (`assets/icon-small.svg`).
 - Hover is the `muted` wash, selection is `selected`, pressing scales a
   button to 0.97 and deepens a row. Keyboard focus is a 2 point ring.
 - A tab takes the strip's whole height, though its fill is 28 points: the top
