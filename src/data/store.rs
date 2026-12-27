@@ -23,10 +23,12 @@ pub struct Settings {
     pub rtl: bool,
     /// The shelf shows the details of the book in focus.
     pub details: bool,
+    /// The commands' keys that are not the first ones.
+    pub keys: crate::keys::Changes,
 }
 impl Default for Settings {
     fn default() -> Self {
-        Self { folders: vec![], sort: Sort::Name, double: true, rtl: true, details: true }
+        Self { folders: vec![], sort: Sort::Name, double: true, rtl: true, details: true, keys: Default::default() }
     }
 }
 /// How a book is read, and when it last was.

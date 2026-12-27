@@ -29,8 +29,11 @@ fn library() -> tempfile::TempDir {
     dir
 }
 fn start() -> Headless {
+    start_on(Os::Windows)
+}
+fn start_on(os: Os) -> Headless {
     let mut environment = Environment::default();
-    environment.os = Os::Windows;
+    environment.os = os;
     Headless::start(EngineConfig {
         environment,
         viewport: Size { width: Points(1200.), height: Points(800.) },
@@ -43,7 +46,9 @@ fn shelf(library: &tempfile::TempDir) -> Result<Headless, String> {
     shelf_of(library.path(), "label:本 10")
 }
 fn shelf_of(library: &Path, first: &str) -> Result<Headless, String> {
-    let mut app = start();
+    shelf_in(start(), library, first)
+}
+fn shelf_in(mut app: Headless, library: &Path, first: &str) -> Result<Headless, String> {
     app.wait_for("漫画のフォルダを登録してください")?;
     app.on_open_dialog(vec![library.into()])?;
     app.press("フォルダを登録 >> nth=0")?;
@@ -576,6 +581,95 @@ fn a_menu_deletes_one_book() -> Test {
     Ok(())
 }
 
+/// The shelf where a view hears the keys: without a screen, only as on Linux.
+fn shelf_with_keys(library: &tempfile::TempDir) -> Result<Headless, String> {
+    shelf_in(start_on(Os::Linux), library.path(), "label:本 10")
+}
+/// Adds a key to a command in the dialog, which is open.
+fn record(app: &mut Headless, command: &str, key: &str) -> Test {
+    app.press(&format!("id:{command} >> label:キーを追加"))?;
+    app.wait_for("キーを押してください")?;
+    app.wait(Duration::from_millis(100))?;
+    app.press_key(key)?;
+    app.wait_for_gone("キーを押してください", Duration::from_secs(5))?;
+    app.wait(Duration::from_millis(100))
+}
+#[test]
+fn the_keys_of_commands_can_be_changed() -> Test {
+    let library = library();
+    let gone = Duration::from_secs(5);
+    let mut app = shelf_with_keys(&library)?;
+    open(&mut app, "label:本 2")?;
+    app.wait_for("1 / 9")?;
+    app.press("label:ショートカットの設定")?;
+    app.wait_for("キーボードショートカット")?;
+    // Only the dialog hears the keys.
+    app.press_key("ctrl+w")?;
+    record(&mut app, "next", "n")?;
+    app.wait_for("id:next >> text:N")?;
+    // Taken away, it is free for another.
+    app.press("label:← を外す")?;
+    app.wait_for_gone("label:← を外す", gone)?;
+    record(&mut app, "last", "left")?;
+    app.wait_for("label:← を外す")?;
+    // One that another has asks first.
+    record(&mut app, "double", "c")?;
+    app.wait_for("C は「表紙を1ページで表示」で使われています。")?;
+    app.press("やめる")?;
+    app.wait_for_gone("置き換える", gone)?;
+    record(&mut app, "double", "c")?;
+    app.press("置き換える")?;
+    app.wait_for("id:cover-alone >> text:なし")?;
+    // One with a fixed use is refused, and Escape only ends the wait.
+    record(&mut app, "double", "f11")?;
+    app.wait_for("F11 は、Windowsやアプリの決まった操作に使うため割り当てられません。")?;
+    record(&mut app, "double", "escape")?;
+    app.wait_for("キーボードショートカット")?;
+    app.press_key("escape")?;
+    app.wait_for_gone("キーボードショートカット", gone)?;
+    app.press_key("n")?;
+    app.wait_for("2-3 / 9")?;
+    app.press_key("space")?;
+    app.wait_for("4-5 / 9")?;
+    app.press_key("left")?;
+    app.wait_for("8-9 / 9")?;
+    app.press_key("c")?;
+    app.wait_for("8 / 9")?;
+    app.press_key("c")?;
+    app.wait_for("8-9 / 9")?;
+    // The first keys again, all at once.
+    app.answer_dialogs_myself();
+    app.press_key("ctrl+,")?;
+    app.press("すべて初期設定に戻す")?;
+    answer(&mut app, "すべてのショートカットを初期設定に戻しますか？", "初期設定に戻す")?;
+    app.wait_for("id:cover-alone >> text:C")?;
+    app.press("label:閉じる >> nth=0")?;
+    app.wait_for_gone("キーボードショートカット", gone)?;
+    app.press_key("home")?;
+    app.wait_for("1 / 9")?;
+    app.press_key("n")?;
+    app.press_key("left")?;
+    app.wait_for("2-3 / 9")
+}
+#[test]
+fn the_shelf_goes_by_the_changed_keys_too() -> Test {
+    let library = library();
+    let gone = Duration::from_secs(5);
+    let mut app = shelf_with_keys(&library)?;
+    app.press_key("ctrl+,")?;
+    app.wait_for("キーボードショートカット")?;
+    record(&mut app, "choose", "x")?;
+    record(&mut app, "search", "enter")?;
+    app.wait_for("Enter は、本棚で本を移動したり開いたりするキーのため割り当てられません。")?;
+    app.press_key("escape")?;
+    app.wait_for_gone("キーボードショートカット", gone)?;
+    app.wait(Duration::from_millis(300))?;
+    // The covers have the focus again.
+    app.press_key("x")?;
+    app.wait_for("1冊を選択中")?;
+    app.press_key("x")?;
+    app.wait_for("本を選んでください")
+}
 #[test]
 fn many_tabs_scroll_and_leave_the_buttons_alone() -> Test {
     let library = tempfile::tempdir().unwrap();

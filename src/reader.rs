@@ -7,6 +7,7 @@ use crate::data::archive::Book;
 use crate::data::loader::{self, News, Want};
 use crate::data::store::Record;
 use crate::data::spread::{Place, Size as PageSize, Spread, pair, place};
+use crate::keys::Action;
 use crate::state::{State, Tab};
 use crate::ui::{self, Glyph, Tool, size};
 use nsh_core::element::desktop::current_window;
@@ -39,7 +40,7 @@ enum Phase {
 type Picture = Option<ImageSrc>;
 #[derive(Clone, Copy)]
 pub struct Reader {
-    state: State,
+    pub state: State,
     tab: Stored<Tab>,
     book: Stored<Option<Arc<Book>>>,
     phase: Signal<Phase>,
@@ -634,7 +635,7 @@ fn controls(r: Reader) -> View {
                             if favorite() { Glyph::Starred } else { Glyph::Star }
                         }),
                         selected: Some(Rc::new(favorite)),
-                        ..Tool::new("", "B", Glyph::Star)
+                        ..Tool::new("", Glyph::Star).keys(move || state.key_names(Action::BookFavorite))
                     },
                     move || r.flip_favorite(),
                 )
@@ -643,18 +644,26 @@ fn controls(r: Reader) -> View {
         .child(ui::tool(
             Tool {
                 selected: Some(Rc::new(move || r.cover_alone.get())),
-                ..Tool::new("表紙を1ページで表示", "C", Glyph::Cover)
+                ..Tool::new("表紙を1ページで表示", Glyph::Cover)
+                    .keys(move || state.key_names(Action::CoverAlone))
             },
             move || r.flip_cover(),
         ))
-        .child(ui::tool(Tool::new("ファイルを削除", "Delete", Glyph::Trash), move || r.delete()))
+        .child(ui::tool(
+            Tool::new("ファイルを削除", Glyph::Trash)
+                .keys(move || state.key_names(Action::BookDelete)),
+            move || r.delete(),
+        ))
         .child(ui::tool(
             Tool {
                 label: Rc::new(move || {
                     if state.full() { "全画面を終了" } else { "全画面" }.into()
                 }),
                 glyph: Rc::new(move || if state.full() { Glyph::Exit } else { Glyph::Full }),
-                ..Tool::new("", "F11", Glyph::Full)
+                ..Tool::new("", Glyph::Full).keys(move || {
+                    let own = state.key_names(Action::FullScreen);
+                    if own.is_empty() { "F11".into() } else { format!("{own} / F11").into() }
+                })
             },
             {
                 let window = current_window();

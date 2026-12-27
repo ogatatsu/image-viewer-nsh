@@ -54,6 +54,12 @@ Windows のごみ箱へ移します。Shift+クリックで範囲を選べます
 
 ## キー操作
 
+タブの右のキーボードの形のボタンか Ctrl+, で、ショートカットを変えられます。1 つの
+操作に複数のキーを割り当てることも、キーをなくすこともできます。ほかの操作で使って
+いるキーは、置き換えるかどうかを尋ねます。本棚と読んでいるときでは、同じキーを別の
+操作に使えます。移動キー、Enter / Space で開く操作、Shift での範囲選択、F11、Esc は
+変えられません。以下は初期設定です。
+
 本棚:
 
 | キー | 動作 |
@@ -72,6 +78,7 @@ Windows のごみ箱へ移します。Shift+クリックで範囲を選べます
 | I | 詳細を出す / 隠す |
 | Esc | 選択をやめる |
 | Ctrl+T | 新しい本棚タブを開く |
+| Ctrl+, | ショートカットの設定を開く |
 | Ctrl+W | 本棚タブを閉じる（最後の 1 つは残る） |
 
 本はダブルクリックで開きます。クリックだけでは枠が移るだけです。ホイールボタンの
@@ -116,7 +123,7 @@ cargo run --example sample_library -- D:\sample-library
 `RUST_LOG=nsh_app_image_viewer_nsh=debug` で読み込みとページ送りの時間が出ます。
 
 - `src/data` 画面に依存しない部分（アーカイブ、画像、先読み、サムネイル、保存）
-- `src/ui` 部品、`src/shelf.rs` 本棚、`src/tab.rs` 本棚タブごとの状態、`src/details.rs` 本棚の詳細、`src/reader.rs` ビューア
+- `src/ui` 部品、`src/shelf.rs` 本棚、`src/tab.rs` 本棚タブごとの状態、`src/keys.rs` 操作とキーの対応、`src/shortcuts.rs` その設定画面、`src/details.rs` 本棚の詳細、`src/reader.rs` ビューア
 - `DESIGN.md` 見た目と動きの決まり
 
 RAR の展開には UnRAR のソースを使っています。UnRAR のライセンスにより、

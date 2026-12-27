@@ -1,12 +1,13 @@
 //! A shelf: the registered folders, and their books as covers.
 use crate::data::library::{self, Item};
 use crate::data::store::Sort;
+use crate::keys::{self, Action};
 use crate::state::Place;
 use crate::tab::Shelf;
 use crate::ui::{self, Command, Cover, Glyph, Tool, size};
 use nsh_core::element::{ScrollEvent, ViewableItems};
 use nsh_core::prelude::*;
-use nsh_core::{AuxClickButton, AuxClickEvent, KeyEvent};
+use nsh_core::{AuxClickButton, AuxClickEvent};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::Duration;
@@ -162,7 +163,7 @@ fn toolbar(h: Shelf) -> View {
         .child(ui::tool(
             Tool {
                 selected: Some(Rc::new(move || s.settings.with(|s| s.details))),
-                ..Tool::new("詳細", "I", Glyph::Panel)
+                ..Tool::new("詳細", Glyph::Panel).keys(move || s.key_names(Action::Details))
             },
             move || s.set(|s| s.details = !s.details),
         ))
@@ -175,7 +176,12 @@ fn toolbar(h: Shelf) -> View {
                 .label("フォルダを調べています")
                 .child(ui::spinning(|| true))
         })
-        .otherwise(move || ui::tool(Tool::new("再読み込み", "F5", Glyph::Refresh), move || s.rescan())))
+        .otherwise(move || {
+            ui::tool(
+                Tool::new("再読み込み", Glyph::Refresh).keys(move || s.key_names(Action::Rescan)),
+                move || s.rescan(),
+            )
+        }))
 }
 
 fn books(h: Shelf) -> View {
@@ -324,7 +330,7 @@ fn books(h: Shelf) -> View {
         reveal(to)
     };
     effect(move || {
-        if !h.showing() {
+        if !h.showing() || s.keys_open.get() {
             return;
         }
         for (key, name) in [
@@ -347,15 +353,24 @@ fn books(h: Shelf) -> View {
                 on_key_with(&format!("{held}{key}"), options, move |_| go(name, ctrl, shift))
             }
         }
-        for key in ["ctrl+space", "ctrl+enter"] {
-            on_key(key, move |_| {
-                let at = current.get_untracked();
-                if within.get_untracked()
-                    && let Some(item) = shown.with_untracked(|b| b.get(at).cloned())
-                {
-                    h.toggle(&item.path)
-                }
-            })
+        // Those for the book in focus, while the covers have it.
+        let bind = |action: Action, run: fn(Shelf, Item)| {
+            for key in s.keys.with(|k| keys::of(k, action)) {
+                on_key(&key.to_string(), move |_| {
+                    let at = current.get_untracked();
+                    if within.get_untracked()
+                        && let Some(item) = shown.with_untracked(|b| b.get(at).cloned())
+                    {
+                        run(h, item)
+                    }
+                })
+            }
+        };
+        bind(Action::Toggle, |h, item| h.toggle(&item.path));
+        bind(Action::ShelfFavorite, |h, item| h.state.flip_favorite(&item.path));
+        // With books chosen the key is theirs, wherever the focus is.
+        if !h.choosing.get() {
+            bind(Action::ShelfDelete, delete)
         }
     });
     let grid = move || {
@@ -391,6 +406,14 @@ fn books(h: Shelf) -> View {
             }
         })
         .child(when(move || count() > 0, move || dynamic(grid)).otherwise(move || nothing(h)))
+}
+/// Deletes a book, or if it is a chosen one all that are chosen.
+fn delete(h: Shelf, item: Item) {
+    if h.chosen.with_untracked(|c| c.contains(&item.path)) {
+        h.delete_chosen()
+    } else {
+        h.state.delete(vec![item])
+    }
 }
 /// Whether the shelf may be empty only because a folder cannot be reached.
 fn unplugged(h: Shelf) -> bool {
@@ -496,13 +519,9 @@ fn cell(
             s.open(&item.path, behind)
         }
     };
-    // A command on a chosen book is one on all that are chosen.
     let delete = move || {
-        let Some(item) = item.get_untracked() else { return };
-        if h.chosen.with_untracked(|c| c.contains(&item.path)) {
-            h.delete_chosen()
-        } else {
-            s.delete(vec![item])
+        if let Some(item) = item.get_untracked() {
+            delete(h, item)
         }
     };
     let flip_favorite = move || {
@@ -539,7 +558,7 @@ fn cell(
     )
     .on_press(move |e: &PressEvent| {
         let Some(path) = item.get_untracked().map(|i| i.path) else { return };
-        // Ctrl+Space and Ctrl+Enter are keys of their own: they choose.
+        // With Ctrl or Shift, Space and Enter are keys of their own or none.
         if e.clicks == 0 && (e.modifiers.ctrl || e.modifiers.shift) {
             return;
         }
@@ -558,15 +577,6 @@ fn cell(
         current.set(at.index());
         if e.clicks > 0 {
             focus_to.set(Some(at.index()))
-        }
-    })
-    .on_key_down(move |e: &KeyEvent| {
-        // With books chosen the key is theirs, wherever the focus is.
-        if e.key == "Delete" && !h.choosing.get_untracked() {
-            delete()
-        }
-        if e.key.eq_ignore_ascii_case("b") {
-            flip_favorite()
         }
     })
     .on_aux_click(move |e: &AuxClickEvent| {

@@ -5,6 +5,7 @@ use crate::data::store::{self, Favorites, Paths, Record, Reading, Settings};
 use crate::data::thumbs::{self, Thumbs};
 use crate::data::trash::{self, Failure, Plan};
 use crate::data::archive;
+use crate::keys::{self, Action, Changes};
 use crate::reader::Reader;
 use crate::tab::Shelf;
 use nsh_core::element::Stored;
@@ -56,6 +57,10 @@ struct Scan {
 #[derive(Clone, Copy)]
 pub struct State {
     pub settings: Signal<Settings>,
+    /// What the user changed of the commands' keys.
+    pub keys: Memo<Changes>,
+    /// The dialog that changes them is open: they do nothing meanwhile.
+    pub keys_open: Signal<bool>,
     pub reading: Signal<Reading>,
     pub favorites: Signal<Favorites>,
     /// Counts the books opened: their order on the shelf may have changed.
@@ -152,8 +157,11 @@ impl State {
         let settings = known(store::load(&paths.settings()), paths.settings(), &mut unread);
         let reading = known(store::load(&paths.reading()), paths.reading(), &mut unread);
         let favorites = known(store::load(&paths.favorites()), paths.favorites(), &mut unread);
+        let settings = signal(settings);
         let s = Self {
-            settings: signal(settings),
+            settings,
+            keys: computed(move || settings.with(|s| s.keys.clone())),
+            keys_open: signal(false),
             reading: signal_with(reading, SignalEquals::Never),
             favorites: signal_with(favorites, SignalEquals::Never),
             opened: signal(0),
@@ -286,6 +294,14 @@ impl State {
     pub fn set(self, change: impl FnOnce(&mut Settings)) {
         self.settings.update(change);
         self.save()
+    }
+    pub fn change_keys(self, change: impl FnOnce(&mut Changes)) {
+        self.set(|s| change(&mut s.keys))
+    }
+    /// The keys of a command, as a tip names them.
+    pub fn key_names(self, action: Action) -> SharedString {
+        let keys = self.keys.with(|k| keys::of(k, action));
+        keys.into_iter().map(keys::label).collect::<Vec<_>>().join(" / ").into()
     }
     pub fn record(self, path: &Path) -> Record {
         self.reading.with_untracked(|r| r.get(path).cloned()).unwrap_or_else(|| Record {

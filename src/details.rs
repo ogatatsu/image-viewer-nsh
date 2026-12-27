@@ -1,6 +1,7 @@
 //! What is known of the book the shelf's keys act on, beside the covers.
 use crate::data::archive::{self, Facts};
 use crate::data::clock;
+use crate::keys::Action;
 use crate::tab::Shelf;
 use crate::ui::{self, Glyph, Tool};
 use nsh_core::prelude::*;
@@ -76,7 +77,8 @@ pub fn details(h: Shelf) -> View {
                                         if favorite() { Glyph::Starred } else { Glyph::Star }
                                     }),
                                     selected: Some(Rc::new(favorite)),
-                                    ..Tool::new("", "B", Glyph::Star)
+                                    ..Tool::new("", Glyph::Star)
+                                        .keys(move || s.key_names(Action::ShelfFavorite))
                                 },
                                 move || {
                                     if let Some(path) = path() {
@@ -85,7 +87,7 @@ pub fn details(h: Shelf) -> View {
                                 },
                             ))
                             .child(ui::tool(
-                                Tool::new("エクスプローラーで表示", "", Glyph::Folder),
+                                Tool::new("エクスプローラーで表示", Glyph::Folder),
                                 move || {
                                     if let Some(path) = path() {
                                         drop(reveal_path(path))

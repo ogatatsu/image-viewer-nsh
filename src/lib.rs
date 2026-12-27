@@ -3,8 +3,10 @@
 mod carry;
 pub mod data;
 mod details;
+pub mod keys;
 mod reader;
 mod shelf;
+mod shortcuts;
 mod state;
 mod tab;
 mod ui;
@@ -19,6 +21,7 @@ use nsh_core::element::desktop::{
 };
 use nsh_core::prelude::*;
 use nsh_core::single_instance::SecondInstance;
+use keys::Action;
 use state::{Place, State, Tab};
 use tab::Shelf;
 use std::path::{Path, PathBuf};
@@ -104,7 +107,7 @@ fn content(s: State) -> impl IntoElement {
             }
         }
     });
-    keys(s, window);
+    bind_keys(s, window);
     if s.unread {
         spawn(async {
             let _ = nsh_base::alert_dialog()
@@ -146,6 +149,15 @@ fn content(s: State) -> impl IntoElement {
         ))
         .child(strip(s))
         .child(ui::drop_wash(move || dragged.get(), "ドロップして開く"))
+        .child(when(s.keys_open, move || {
+            // The covers get back the focus the dialog had.
+            cleanup(move || {
+                if s.active.get_untracked().is_none() {
+                    s.here().to_covers.update(|n| *n += 1)
+                }
+            });
+            shortcuts::dialog(s)
+        }))
 }
 
 /// The least of the strip that stays free to drag the window by.
@@ -155,11 +167,11 @@ const GRIP: f32 = 40.;
 fn strip(s: State) -> View {
     let window = current_window();
     let whole = signal(0f32);
-    // What the two buttons, the grip and the window's own buttons leave.
+    // What the three buttons, the grip and the window's own buttons leave.
     let room = computed({
         let window = window.clone();
         move || {
-            let rest = size::INSET_STRIP + 2. * size::CONTROL + GRIP;
+            let rest = size::INSET_STRIP + 3. * size::CONTROL + GRIP;
             (whole.get() - rest - window.title_bar().right.0).max(0.)
         }
     });
@@ -215,6 +227,7 @@ fn strip(s: State) -> View {
                 move || h.showing(),
                 move || s.show_shelf(h.id),
                 close,
+                move || s.key_names(Action::CloseTab),
                 move || if alone.get() { size::TAB_HOME } else { each_width.get() },
             )
         })
@@ -226,6 +239,7 @@ fn strip(s: State) -> View {
             move || s.active.get() == Some(t.id),
             move || s.active.set(Some(t.id)),
             Some(Rc::new(move || s.close(t.id))),
+            move || s.key_names(Action::CloseTab),
             move || each_width.get(),
         )
     };
@@ -269,10 +283,19 @@ fn strip(s: State) -> View {
                         .child(each(s.tabs, |t: &Tab| t.id, move |t, _| book(t.get_untracked()))),
                 ),
         )
-        .child(ui::tool(Tool::new("新しい本棚タブ", "Ctrl+T", Glyph::Plus), move || {
-            s.open_shelf(Place::All)
-        }))
-        .child(ui::tool(Tool::new("ファイルを開く", "Ctrl+O", Glyph::Open), move || s.ask_books()))
+        .child(ui::tool(
+            Tool::new("新しい本棚タブ", Glyph::Plus).keys(move || s.key_names(Action::NewShelf)),
+            move || s.open_shelf(Place::All),
+        ))
+        .child(ui::tool(
+            Tool::new("ファイルを開く", Glyph::Open).keys(move || s.key_names(Action::OpenFile)),
+            move || s.ask_books(),
+        ))
+        .child(ui::tool(
+            Tool::new("ショートカットの設定", Glyph::Keyboard)
+                .keys(move || s.key_names(Action::Shortcuts)),
+            move || s.keys_open.set(true),
+        ))
         // The window is dragged by what the tabs leave, and its own buttons
         // are drawn at the end.
         .child(grip(s))
@@ -343,37 +366,60 @@ fn grip(s: State) -> View {
         })
 }
 
-fn keys(s: State, window: WindowRef) {
-    let always = || KeyOptions { when: nsh_core::keymap::When::Always, ..Default::default() };
-    on_key_with("mod+o", always(), move |_| s.ask_books());
-    on_key_with("mod+t", always(), move |_| s.open_shelf(Place::All));
-    on_key_with("mod+w", always(), move |_| {
-        match s.active.get_untracked() {
-            Some(id) => s.close(id),
-            None => s.close_shelf(s.here().id),
+/// The commands' keys, bound anew as they change.
+fn bind_keys(s: State, window: WindowRef) {
+    use nsh_core::keymap::{Key, OverFocused, When};
+    let bind = move |action: Action, options: KeyOptions, run: Rc<dyn Fn()>| {
+        for key in s.keys.with(|k| keys::of(k, action)) {
+            // A field has a use for Tab, but none with Ctrl.
+            let when = if key.key == Key::Tab { When::Always } else { options.when };
+            let run = run.clone();
+            on_key_with(&key.to_string(), KeyOptions { when, ..options }, move |_| run())
         }
+    };
+    let once = KeyOptions::default();
+    let held = KeyOptions { repeat: true, ..Default::default() };
+    effect(move || {
+        // The dialog that changes them has the keyboard to itself.
+        if s.keys_open.get() {
+            return;
+        }
+        bind(Action::OpenFile, once, Rc::new(move || s.ask_books()));
+        bind(Action::NewShelf, once, Rc::new(move || s.open_shelf(Place::All)));
+        bind(Action::Shortcuts, once, Rc::new(move || s.keys_open.set(true)));
+        bind(
+            Action::CloseTab,
+            once,
+            Rc::new(move || match s.active.get_untracked() {
+                Some(id) => s.close(id),
+                None => s.close_shelf(s.here().id),
+            }),
+        );
+        bind(Action::NextTab, held, Rc::new(move || s.cycle(1)));
+        bind(Action::PreviousTab, held, Rc::new(move || s.cycle(-1)));
     });
-    let held = || KeyOptions { repeat: true, ..always() };
-    on_key_with("ctrl+tab", held(), move |_| s.cycle(1));
-    on_key_with("ctrl+shift+tab", held(), move |_| s.cycle(-1));
     // F11 is the platform's own.
     // The rest belongs to the shelf or to a book, whichever shows.
     effect(move || {
+        if s.keys_open.get() {
+            return;
+        }
         if s.active.get().is_none() {
             s.shelf.get();
             let h = s.here();
-            on_key_with("f5", always(), move |_| s.rescan());
-            on_key_with("mod+f", always(), move |_| h.search.focus());
-            on_key("mod+a", move |_| h.choose_all());
-            on_key("i", move |_| s.set(|s| s.details = !s.details));
+            bind(Action::Rescan, once, Rc::new(move || s.rescan()));
+            bind(Action::Search, once, Rc::new(move || h.search.focus()));
+            bind(Action::ChooseAll, once, Rc::new(move || h.choose_all()));
+            bind(Action::Details, once, Rc::new(move || s.set(|s| s.details = !s.details)));
             if h.choosing.get() {
                 // Also from a button of the bar, which holds the focus once
                 // pressed, and after a search: its field has gone by now.
                 let over = KeyOptions {
-                    over_focused: nsh_core::keymap::OverFocused::Always,
-                    ..always()
+                    when: When::Always,
+                    over_focused: OverFocused::Always,
+                    ..Default::default()
                 };
-                on_key_with("delete", over, move |_| h.delete_chosen());
+                bind(Action::ShelfDelete, over, Rc::new(move || h.delete_chosen()));
                 on_key_with("escape", over, move |_| h.choose(false));
             } else if s.full() {
                 let full = window.clone();
@@ -381,38 +427,30 @@ fn keys(s: State, window: WindowRef) {
             }
             return;
         }
-        let bind = |keys: &[&str], run: fn(reader::Reader)| {
-            for key in keys {
-                let options = KeyOptions {
-                    repeat: true,
-                    // Space turns the page after a click on a button too.
-                    over_focused: nsh_core::keymap::OverFocused::Pointer,
-                    ..Default::default()
-                };
-                on_key_with(key, options, move |_| {
-                    if let Some(r) = s.reader() {
-                        run(r)
-                    }
-                })
-            }
+        // Space turns the page after a click on a button too.
+        let once = KeyOptions { over_focused: OverFocused::Pointer, ..once };
+        let held = KeyOptions { repeat: true, ..once };
+        let bind = |action: Action, options: KeyOptions, run: fn(reader::Reader)| {
+            bind(action, options, Rc::new(move || s.reader().into_iter().for_each(run)))
         };
-        bind(&["left"], |r| r.toward(true));
-        bind(&["right"], |r| r.toward(false));
-        bind(&["space", "down", "pagedown"], |r| r.turn(1));
-        bind(&["shift+space", "up", "pageup"], |r| r.turn(-1));
-        bind(&["home"], |r| r.first());
-        bind(&["end"], |r| r.last());
-        let once = |key: &str, run: Rc<dyn Fn()>| on_key(key, move |_| run());
-        once("d", Rc::new(move || s.set(|s| s.double = !s.double)));
-        once("r", Rc::new(move || s.reader().into_iter().for_each(|r| r.flip_direction())));
-        once("c", Rc::new(move || s.reader().into_iter().for_each(|r| r.flip_cover())));
-        once("b", Rc::new(move || s.reader().into_iter().for_each(|r| r.flip_favorite())));
-        once("delete", Rc::new(move || s.reader().into_iter().for_each(|r| r.delete())));
-        let full = window.clone();
-        once("f", Rc::new(move || flip_full(&full)));
+        bind(Action::Left, held, |r| r.toward(true));
+        bind(Action::Right, held, |r| r.toward(false));
+        bind(Action::Next, held, |r| r.turn(1));
+        bind(Action::Previous, held, |r| r.turn(-1));
+        bind(Action::First, held, |r| r.first());
+        bind(Action::Last, held, |r| r.last());
+        bind(Action::Double, once, |r| r.state.set(|s| s.double = !s.double));
+        bind(Action::Direction, once, |r| r.flip_direction());
+        bind(Action::CoverAlone, once, |r| r.flip_cover());
+        bind(Action::BookFavorite, once, |r| r.flip_favorite());
+        bind(Action::BookDelete, once, |r| r.delete());
+        for key in s.keys.with(|k| keys::of(k, Action::FullScreen)) {
+            let full = window.clone();
+            on_key_with(&key.to_string(), once, move |_| flip_full(&full))
+        }
         if s.full() {
             let full = window.clone();
-            once("escape", Rc::new(move || flip_full(&full)))
+            on_key("escape", move |_| flip_full(&full))
         }
     });
 }

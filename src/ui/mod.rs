@@ -6,7 +6,9 @@ use nsh_base::{
 };
 use nsh_core::element::{AdaptiveColor, ImageSrc, StyleRefinement};
 use nsh_core::geometry::Axis;
+use nsh_core::keymap::{Key, Keystroke};
 use nsh_core::prelude::*;
+use nsh_core::{KeyCapture, KeyEvent};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -44,6 +46,12 @@ pub mod size {
     pub const PANEL: f32 = 248.;
     pub const PREVIEW: f32 = 260.;
     pub const TOOLTIP: f32 = 280.;
+    pub const DIALOG: f32 = 600.;
+    pub const DIALOG_TALL: f32 = 680.;
+    /// A row of a list of settings.
+    pub const ROW: f32 = 36.;
+    /// What waits for a key.
+    pub const RECORDER: f32 = 144.;
     /// The narrowest cover, and a cover's height over its width.
     pub const COVER: f32 = 148.;
     pub const COVER_RATIO: f32 = 1.42;
@@ -88,6 +96,10 @@ fn favorite_ink() -> AdaptiveColor {
 pub fn stage_bg() -> AdaptiveColor {
     role("stage", || theme().muted)
 }
+/// What dims the window behind a dialog.
+fn scrim() -> AdaptiveColor {
+    role("scrim", || theme().foreground.opacity(0.4))
+}
 fn pressed_bg() -> AdaptiveColor {
     theme().foreground.opacity(0.14)
 }
@@ -120,6 +132,7 @@ pub enum Glyph {
     Folder,
     FolderPlus,
     Full,
+    Keyboard,
     Open,
     Panel,
     Plus,
@@ -130,6 +143,7 @@ pub enum Glyph {
     /// The star of something marked.
     Starred,
     Trash,
+    Undo,
 }
 pub fn icon_of(g: Glyph, size: f32, tint: impl Fn() -> AdaptiveColor + 'static) -> Svg {
     // Lucide.
@@ -143,12 +157,14 @@ pub fn icon_of(g: Glyph, size: f32, tint: impl Fn() -> AdaptiveColor + 'static) 
         Glyph::Folder => "M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z",
         Glyph::FolderPlus => "M12 10v6M9 13h6M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z",
         Glyph::Full => "M8 3H5a2 2 0 0 0-2 2v3M21 8V5a2 2 0 0 0-2-2h-3M3 16v3a2 2 0 0 0 2 2h3M16 21h3a2 2 0 0 0 2-2v-3",
+        Glyph::Keyboard => "M4 4h16a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2M6 8h.01M10 8h.01M14 8h.01M18 8h.01M8 12h.01M12 12h.01M16 12h.01M7 16h10",
         Glyph::Open => "m6 14 1.5-2.9A2 2 0 0 1 9.24 10H20a2 2 0 0 1 1.94 2.5l-1.54 6a2 2 0 0 1-1.95 1.5H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H18a2 2 0 0 1 2 2v2",
         Glyph::Plus => "M5 12h14M12 5v14",
         Glyph::Panel => "M5 3h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2M15 3v18",
         Glyph::Refresh => "M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8M21 3v5h-5M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16M8 16H3v5",
         Glyph::Search => "m21 21-4.3-4.3M19 11a8 8 0 1 1-16 0 8 8 0 0 1 16 0",
         Glyph::Trash => "M3 6h18M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2M10 11v6M14 11v6",
+        Glyph::Undo => "M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8M3 3v5h5",
         Glyph::Star | Glyph::Starred => "M12 2.5l2.94 5.95 6.56.96-4.75 4.63 1.12 6.54L12 17.49l-5.87 3.09 1.12-6.54L2.5 9.41l6.56-.96z",
         Glyph::Shelf => "m16 6 4 14M12 6v14M8 8v12M4 4v16",
     };
@@ -269,6 +285,31 @@ pub fn text_button(
         .children(glyph.map(|g| icon_of(g, ICON, ink)))
         .child(body(label).text_color(ink))
 }
+/// A button in the background's own color, off while there is nothing to do.
+pub fn plain_button(
+    label: &'static str,
+    enabled: impl Fn() -> bool + 'static,
+    press: impl Fn() + 'static,
+) -> impl IntoElement {
+    button()
+        .disabled(move || !enabled())
+        .h(px(CONTROL))
+        .px_3()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .rounded(px(RADIUS))
+        .transition_all()
+        .duration(motion(FAST))
+        .ease_out()
+        .bg(clear)
+        .hover(|s| s.bg(|| theme().foreground.opacity(0.08)))
+        .active(|s| s.scale(PRESS))
+        .disabled_style(|s| s.opacity(0.5))
+        .focus_visible(ring)
+        .on_press(press)
+        .child(body(label))
+}
 /// A button that takes something away, off while there is nothing to take.
 pub fn danger_button(
     label: &'static str,
@@ -301,19 +342,22 @@ pub fn danger_button(
 /// An icon button named `label`; its tip adds the `keys` that do the same.
 pub struct Tool {
     pub label: Rc<dyn Fn() -> SharedString>,
-    pub keys: &'static str,
+    pub keys: Rc<dyn Fn() -> SharedString>,
     pub glyph: Rc<dyn Fn() -> Glyph>,
     /// A tool that stays on, and says so.
     pub selected: Option<Rc<dyn Fn() -> bool>>,
 }
 impl Tool {
-    pub fn new(label: &'static str, keys: &'static str, glyph: Glyph) -> Self {
+    pub fn new(label: &'static str, glyph: Glyph) -> Self {
         Self {
             label: Rc::new(move || label.into()),
-            keys,
+            keys: Rc::new(SharedString::default),
             glyph: Rc::new(move || glyph),
             selected: None,
         }
+    }
+    pub fn keys(self, keys: impl Fn() -> SharedString + 'static) -> Self {
+        Self { keys: Rc::new(keys), ..self }
     }
 }
 pub fn tool(t: Tool, press: impl Fn() + 'static) -> ButtonElement {
@@ -325,6 +369,7 @@ pub fn tool(t: Tool, press: impl Fn() + 'static) -> ButtonElement {
         .selected(move || on())
         .accessibility_label(move || named())
         .tooltip(tip(move || {
+            let keys = keys();
             if keys.is_empty() { label() } else { format!("{}（{keys}）", label()).into() }
         }))
         .size(px(CONTROL))
@@ -553,7 +598,131 @@ pub fn with_menu(trigger: impl IntoElement, commands: Vec<Command>) -> ContextMe
     menu
 }
 
+// Keys.
+
+pub const ESCAPE: Keystroke = Keystroke {
+    modifiers: nsh_core::keymap::Modifiers {
+        ctrl: false,
+        alt: false,
+        shift: false,
+        cmd: false,
+        alt_graph: false,
+    },
+    key: Key::Escape,
+};
+/// A key of a command, and a button to take it away.
+pub fn key_chip(label: String, remove: impl Fn() + 'static) -> View {
+    let spoken = format!("{label} を外す");
+    let tipped: SharedString = spoken.clone().into();
+    view()
+        .h(px(24.))
+        .pl_2()
+        .pr(px(2.))
+        .gap_1()
+        .flex_row()
+        .flex_none()
+        .items_center()
+        .rounded(px(RADIUS))
+        .border_1()
+        .border_color(|| theme().border)
+        .bg(|| theme().muted)
+        .child(caption(label).text_color(|| theme().foreground))
+        .child(
+            button()
+                .accessibility_label(spoken)
+                .tooltip(tip(move || tipped.clone()))
+                .size(px(18.))
+                .flex_none()
+                .items_center()
+                .justify_center()
+                .rounded(px(RADIUS_INSET))
+                .transition_colors()
+                .duration(motion(FAST))
+                .hover(|s| s.bg(|| theme().foreground.opacity(0.12)))
+                .active(|s| s.scale(PRESS))
+                .focus_visible(ring)
+                .on_press(remove)
+                .child(icon_of(Glyph::Close, 12., || theme().muted_foreground)),
+        )
+}
+/// Takes the focus and every key pressed, the window's own too. `left` as
+/// the focus goes elsewhere.
+pub fn key_recorder(key: impl Fn(&KeyEvent) + 'static, left: impl Fn() + 'static) -> View {
+    let handle = element_ref();
+    // Once the press that brought it is over: it moves the focus too.
+    drop(set_timeout(std::time::Duration::from_millis(30), move || handle.focus()));
+    view()
+        .element_ref(&handle)
+        .role(AccessibilityRole::Button)
+        .label("割り当てるキーを押してください。Escでやめます。")
+        .focusable(true)
+        .capture_keys(KeyCapture::All)
+        .on_blur(move |_: &()| left())
+        .on_key_down(move |e: &KeyEvent| {
+            if !e.repeat {
+                key(e)
+            }
+        })
+        .w(px(RECORDER))
+        .h(px(CONTROL))
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .rounded(px(RADIUS))
+        .outline(px(RING))
+        .outline_offset(px(-1.))
+        .outline_color(|| theme().ring)
+        .child(caption("キーを押してください"))
+}
+
 // Whole surfaces.
+
+/// A dialog over the window: a title, contents that scroll and a bar.
+pub fn dialog(
+    title: &'static str,
+    close: impl Fn() + Copy + 'static,
+    content: impl IntoElement,
+    bar: impl IntoElement,
+) -> impl IntoElement {
+    nsh_base::dialog()
+        .animation(nsh_core::ModalAnimation::Fade)
+        .label(title)
+        .on_cancel(move |_: &()| close())
+        .flex_1()
+        .items_center()
+        .justify_center()
+        .p_6()
+        .child(
+            view()
+                .absolute()
+                .inset_0()
+                .bg(scrim)
+                .accessibility_elements_hidden(true)
+                .focusable(false)
+                .on_press(move |_: &()| close()),
+        )
+        .child(
+            surface(view())
+                .test_id("dialog")
+                .w_full()
+                .max_w(px(DIALOG))
+                .flex_1()
+                .max_h(px(DIALOG_TALL))
+                .overflow_hidden()
+                .child(
+                    self::bar()
+                        .bg(clear)
+                        .border_b_1()
+                        .border_color(|| theme().border)
+                        .child(heading(title).flex_1())
+                        .child(tool(Tool::new("閉じる", Glyph::Close), close)),
+                )
+                .child(scroll().flex_1().child(view().px(px(INSET)).py_4().child(content)))
+                .child(
+                    view().border_t_1().border_color(|| theme().border).py_1().child(bar),
+                ),
+        )
+}
 
 /// What a surface says when it has nothing to show, and what to do then.
 pub fn empty(
@@ -816,6 +985,7 @@ pub fn strip_tab(
     selected: impl Fn() -> bool + Copy + 'static,
     press: impl Fn() + 'static,
     close: Option<Rc<dyn Fn()>>,
+    close_keys: impl Fn() -> SharedString + 'static,
     width: impl Fn() -> f32 + Clone + 'static,
 ) -> impl IntoElement {
     let tipped: SharedString = name.clone().into();
@@ -823,7 +993,10 @@ pub fn strip_tab(
     let fixed = close.is_none();
     let room = width.clone();
     let middle = close.clone();
-    let spoken = if fixed { "" } else { "Ctrl+W で閉じます" };
+    let spoken = move || -> SharedString {
+        let keys = close_keys();
+        if fixed || keys.is_empty() { "".into() } else { format!("{keys} で閉じます").into() }
+    };
     let pill = view()
         .w_full()
         .h(px(CONTROL))

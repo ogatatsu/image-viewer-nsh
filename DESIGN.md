@@ -8,9 +8,10 @@ choice, and is as it was left when it shows again.
 
 ## Foundation
 
-- Colors are theme roles only. The app adds five to theme.json: `selected`
+- Colors are theme roles only. The app adds six to theme.json: `selected`
   (a chosen tab, folder or cell), `mark` (the mark of a chosen cover) with `on-mark` for ink on it,
-  `favorite` (the star of a favorite), and `stage` (the surface around the pages,
+  `favorite` (the star of a favorite), `scrim` (what dims the window behind a
+  dialog), and `stage` (the surface around the pages,
   a step off the background so white pages have an edge).
 - Sizes come from `ui::size`: 4 point steps, 28 point controls, 13 point
   text, 6 point corners (4 inside a padded control).
@@ -52,6 +53,17 @@ question; its tab closes, and comes back if the file could not go. In full scree
 come back when the pointer touches the top or bottom edge. Dragging the
 strip takes the window out of full screen and goes on moving it.
 
+## Shortcuts
+
+A 600 point dialog over the window lists every command under where it works.
+A command has any number of keys, each a chip with a button to take it off; the
+plus waits for one more and shows its ring meanwhile. A key another command has
+is only taken after a question in the row itself; one with a fixed use says why
+not. Changes hold at once and are saved: there is nothing to confirm. The button
+for the first keys shows only on a changed row, in room of its own, so no row
+moves. Tips and spoken hints name the keys as they are now, with the characters
+of the keyboard in use. No shortcut runs while the dialog is open.
+
 ## Motion inventory
 
 - All controls: hover, press and selection colors over 120 ms ease-out;
@@ -73,4 +85,6 @@ strip takes the window out of full screen and goes on moving it.
   changes.
 - The details panel: in and out at once, as the covers are laid out anew with
   it. Facts still being read show as "…".
+- The shortcuts dialog: fades in and out by the system's dialog motion. Chips,
+  the waiting field and notes in it come at once, as answers to a press.
 - Files dragged over the window: the drop wash fades in over 120 ms.
