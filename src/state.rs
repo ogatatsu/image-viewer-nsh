@@ -1,0 +1,648 @@
+//! What the window shows and what is remembered, shared by its screens.
+use crate::data::library::{self, Item};
+use crate::data::loader::Loader;
+use crate::data::store::{self, Favorites, Paths, Record, Reading, Settings};
+use crate::data::thumbs::{self, Thumbs};
+use crate::data::trash::{self, Failure, Plan};
+use crate::data::archive;
+use crate::reader::Reader;
+use crate::tab::Shelf;
+use nsh_core::element::Stored;
+use nsh_core::prelude::*;
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Tab {
+    pub id: u64,
+    pub path: PathBuf,
+    pub name: String,
+    /// The picture to start at (one opened by itself, in its folder).
+    pub at: Option<String>,
+}
+/// Which books a shelf shows.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Place {
+    All,
+    Favorites,
+    /// Those in a registered folder.
+    Folder(PathBuf),
+}
+struct Kept {
+    paths: Paths,
+    /// Files that are there but could not be read: this run does not write
+    /// them, or it would replace what they hold with next to nothing.
+    unread: Vec<PathBuf>,
+    loader: Loader,
+    thumbs: Thumbs,
+    readers: HashMap<u64, Reader>,
+    next: u64,
+    scan: u64,
+    save: async_channel::Sender<()>,
+    scans: async_channel::Sender<Scan>,
+    deletes: async_channel::Sender<Vec<Item>>,
+    /// Books to open in another app.
+    outside: async_channel::Sender<PathBuf>,
+    /// Where a run without a data directory (a test) keeps its files.
+    _temp: Option<tempfile::TempDir>,
+}
+struct Scan {
+    number: u64,
+    items: Vec<Item>,
+    missing: Vec<PathBuf>,
+}
+#[derive(Clone, Copy)]
+pub struct State {
+    pub settings: Signal<Settings>,
+    pub reading: Signal<Reading>,
+    pub favorites: Signal<Favorites>,
+    /// Counts the books opened: their order on the shelf may have changed.
+    pub opened: Signal<u64>,
+    pub items: Signal<Rc<Vec<Item>>>,
+    /// Registered folders that could not be read.
+    pub missing: Signal<Vec<PathBuf>>,
+    pub scanning: Signal<bool>,
+    /// The thumbnails known to be there (`true`) or impossible.
+    pub covers: Signal<HashMap<PathBuf, bool>>,
+    pub tabs: Signal<Vec<Tab>>,
+    /// The open book shown, or none: a shelf is.
+    pub active: Signal<Option<u64>>,
+    /// The shelf tabs, never none.
+    pub shelves: Signal<Vec<Shelf>>,
+    /// The shelf shown, or the one that was before a book.
+    pub shelf: Signal<u64>,
+    /// The books being deleted are asked about, or on their way.
+    deleting: Signal<bool>,
+    /// Whether the window fills the screen, once there is one.
+    pub window_full: Signal<Option<Memo<bool>>>,
+    /// Whether a file of what is remembered was there but could not be read.
+    pub unread: bool,
+    kept: Stored<Kept>,
+}
+
+fn now() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
+}
+/// Windows paths name one file whatever their case.
+fn same(a: &Path, b: &Path) -> bool {
+    a.to_string_lossy().to_lowercase() == b.to_string_lossy().to_lowercase()
+}
+fn dirs() -> (Paths, Option<tempfile::TempDir>) {
+    if let Some(dir) = std::env::var_os("IMAGE_VIEWER_DATA").map(PathBuf::from) {
+        return (Paths { cache: dir.join("cache"), data: dir }, None);
+    }
+    if let (Some(data), Some(cache)) = (data_dir(), nsh_core::cache_dir()) {
+        return (Paths { data, cache }, None);
+    }
+    let temp = tempfile::tempdir().expect("a directory for the run");
+    let data = temp.path().to_owned();
+    (Paths { cache: data.join("cache"), data }, Some(temp))
+}
+
+/// What was read, or the default with its file noted as `unread`.
+fn known<T: Default>(read: std::io::Result<T>, file: PathBuf, unread: &mut Vec<PathBuf>) -> T {
+    read.unwrap_or_else(|_| {
+        unread.push(file);
+        T::default()
+    })
+}
+
+/// Some names, one on a line.
+fn listed<'a>(names: impl ExactSizeIterator<Item = &'a str>) -> String {
+    const MOST: usize = 5;
+    let rest = names.len().saturating_sub(MOST);
+    let mut lines: Vec<_> = names.take(MOST).map(|n| format!("・{n}")).collect();
+    if rest > 0 {
+        lines.push(format!("ほか{rest}冊"))
+    }
+    lines.join("\n")
+}
+/// What deleting them does.
+fn about(books: &[Item], plans: &[Plan], whole_folder: bool) -> String {
+    let mut parts = vec![];
+    if books.len() > 1 {
+        parts.push(listed(books.iter().map(|b| b.name.as_str())))
+    }
+    parts.push("ファイルをWindowsのごみ箱へ移します。ごみ箱から元に戻せます。".into());
+    if whole_folder {
+        parts.push("画像フォルダは、中の画像ごとフォルダ全体を移します。".into())
+    }
+    if plans.iter().any(|p| p.keeps_folder) {
+        parts.push("ほかのファイルも入っている画像フォルダは、フォルダを残して中の画像だけを移します。".into())
+    }
+    parts.join("\n\n")
+}
+
+impl State {
+    /// Made once, in the app's root, which its tasks live as long as.
+    pub fn new() -> Self {
+        let (paths, temp) = dirs();
+        let spools = paths.spools();
+        std::thread::spawn(move || archive::clear_spools(&spools));
+        let (covers_in, covers_out) = async_channel::unbounded();
+        let (save, saves) = async_channel::unbounded();
+        let (scans, scanned) = async_channel::unbounded::<Scan>();
+        let (outside, to_open) = async_channel::unbounded::<PathBuf>();
+        let (deletes, to_delete) = async_channel::unbounded::<Vec<Item>>();
+        // Earlier versions kept how far a book was read: that is not to stay.
+        let old = std::fs::read_to_string(paths.reading()).is_ok_and(|r| r.contains("\"pages\""));
+        let mut unread = vec![];
+        let settings = known(store::load(&paths.settings()), paths.settings(), &mut unread);
+        let reading = known(store::load(&paths.reading()), paths.reading(), &mut unread);
+        let favorites = known(store::load(&paths.favorites()), paths.favorites(), &mut unread);
+        let s = Self {
+            settings: signal(settings),
+            reading: signal_with(reading, SignalEquals::Never),
+            favorites: signal_with(favorites, SignalEquals::Never),
+            opened: signal(0),
+            items: signal(Rc::new(store::load(&paths.shelf()).unwrap_or_default())),
+            missing: signal(vec![]),
+            scanning: signal(false),
+            covers: signal_with(HashMap::new(), SignalEquals::Never),
+            tabs: signal(vec![]),
+            active: signal(None),
+            shelves: signal(vec![]),
+            shelf: signal(0),
+            deleting: signal(false),
+            window_full: signal_with(None, SignalEquals::Never),
+            unread: !unread.is_empty(),
+            kept: stored(Kept {
+                paths,
+                unread,
+                loader: Loader::new(),
+                thumbs: Thumbs::new(covers_in),
+                readers: HashMap::new(),
+                next: 1,
+                scan: 0,
+                save,
+                scans,
+                deletes,
+                outside,
+                _temp: temp,
+            }),
+        };
+        s.shelves.set(vec![Shelf::new(s, 0, Place::All)]);
+        if old {
+            s.save()
+        }
+        spawn(async move {
+            while let Ok(first) = covers_out.recv().await {
+                s.covers.update(|c| {
+                    c.insert(first.0, first.1);
+                    while let Ok((file, made)) = covers_out.try_recv() {
+                        c.insert(file, made);
+                    }
+                });
+                // One redraw for the thumbnails of a moment.
+                timer(Duration::from_millis(16)).await;
+            }
+        });
+        spawn(async move {
+            while saves.recv().await.is_ok() {
+                timer(Duration::from_millis(500)).await;
+                while saves.try_recv().is_ok() {}
+                s.save_now(false);
+            }
+        });
+        spawn(async move {
+            while let Ok(scan) = scanned.recv().await {
+                if s.kept.with(|k| k.scan) != scan.number {
+                    continue;
+                }
+                batch(|| {
+                    s.scanning.set(false);
+                    s.missing.set(scan.missing);
+                    s.items.set(Rc::new(scan.items));
+                });
+            }
+        });
+        // Here rather than where it was asked for: the button that asks goes
+        // away before the work is done, and its tasks with it.
+        spawn(async move {
+            while let Ok(books) = to_delete.recv().await {
+                s.ask_and_delete(books).await;
+                s.deleting.set(false)
+            }
+        });
+        // Here for the same reason: a menu's tasks end as it closes.
+        spawn(async move {
+            while let Ok(path) = to_open.recv().await {
+                let Err(e) = open_path(path.clone()).await else { continue };
+                log::warn!("{}: {e}", path.display());
+                let _ = nsh_base::alert_dialog()
+                    .title(format!("「{}」を標準のアプリで開けませんでした", library::name(&path)))
+                    .description("この種類のファイルを開くアプリが決まっていないか、ファイルが移動された可能性があります。")
+                    .cancel("ok", "閉じる")
+                    .close_on_escape(true)
+                    .show()
+                    .await;
+            }
+        });
+        // Thumbnails of everything, behind those in view.
+        effect(move || {
+            let items = s.items.get();
+            untracked(|| {
+                let rest = items.iter().map(|i| s.request(i)).collect();
+                s.kept.with(|k| k.thumbs.fill(rest))
+            })
+        });
+        s
+    }
+
+    pub fn full(self) -> bool {
+        self.window_full.get().is_some_and(|f| f.get())
+    }
+    pub fn loader(self) -> Loader {
+        self.kept.with(|k| k.loader.clone())
+    }
+    pub fn spools(self) -> PathBuf {
+        self.kept.with(|k| k.paths.spools())
+    }
+
+    // Saving.
+
+    /// Saves settings, record and favorites in a moment.
+    fn save(self) {
+        self.kept.with(|k| {
+            let _ = k.save.try_send(());
+        })
+    }
+    /// Saves them now: `wait` as the app is about to end.
+    pub fn save_now(self, wait: bool) {
+        let (paths, unread) = self.kept.with(|k| (k.paths.clone(), k.unread.clone()));
+        let settings = self.settings.get_untracked();
+        let reading = self.reading.with_untracked(|r| r.clone());
+        let favorites = self.favorites.with_untracked(|f| f.clone());
+        let write = move || {
+            let free = |path: &PathBuf| !unread.contains(path);
+            Some(paths.favorites()).filter(free).inspect(|p| store::save(p, &favorites));
+            Some(paths.settings()).filter(free).inspect(|p| store::save(p, &settings));
+            Some(paths.reading()).filter(free).inspect(|p| store::save(p, &reading));
+        };
+        if wait { write() } else { drop(blocking(write)) }
+    }
+    pub fn set(self, change: impl FnOnce(&mut Settings)) {
+        self.settings.update(change);
+        self.save()
+    }
+    pub fn record(self, path: &Path) -> Record {
+        self.reading.with_untracked(|r| r.get(path).cloned()).unwrap_or_else(|| Record {
+            rtl: self.settings.with_untracked(|s| s.rtl),
+            ..Default::default()
+        })
+    }
+    pub fn set_record(self, path: &Path, record: Record) {
+        if self.reading.with_untracked(|r| r.get(path) != Some(&record)) {
+            self.reading.update(|r| {
+                r.insert(path.into(), record);
+            });
+            self.save()
+        }
+    }
+    // The shelf.
+
+    pub fn rescan(self) {
+        let folders = self.settings.with_untracked(|s| s.folders.clone());
+        let old = self.items.with_untracked(|i| i.to_vec());
+        let (number, paths, send) = self.kept.with(|k| {
+            k.scan += 1;
+            (k.scan, k.paths.clone(), k.scans.clone())
+        });
+        self.scanning.set(true);
+        std::thread::spawn(move || {
+            let mut seen = HashSet::new();
+            let (mut items, mut missing) = (vec![], vec![]);
+            for folder in &folders {
+                // What a drive that is not connected had stays on the shelf.
+                let found = library::scan(folder).unwrap_or_else(|| {
+                    missing.push(folder.clone());
+                    old.iter().filter(|i| i.path.starts_with(folder)).cloned().collect()
+                });
+                items.extend(found.into_iter().filter(|i| seen.insert(i.path.clone())));
+            }
+            store::save(&paths.shelf(), &items);
+            let used: HashSet<_> = items
+                .iter()
+                .map(|i| thumbs::file(&paths.thumbs(), &i.path, i.modified, i.size))
+                .collect();
+            let _ = send.try_send(Scan { number, items, missing });
+            for entry in std::fs::read_dir(paths.thumbs()).into_iter().flatten().flatten() {
+                let file = entry.path();
+                if file.extension().is_some_and(|e| e == "jpg") && !used.contains(&file) {
+                    let _ = std::fs::remove_file(file);
+                }
+            }
+        });
+    }
+    pub fn add_folders(self, folders: Vec<PathBuf>) {
+        let new: Vec<_> = self.settings.with_untracked(|s| {
+            folders.into_iter().filter(|f| !s.folders.iter().any(|g| same(f, g))).collect()
+        });
+        if let Some(last) = new.last().cloned() {
+            self.set(|s| s.folders.extend(new));
+            self.here().place.set(Place::Folder(last));
+            self.active.set(None);
+            self.rescan()
+        }
+    }
+    pub fn remove_folder(self, folder: &Path) {
+        for shelf in self.shelves.get_untracked() {
+            if shelf.place.with_untracked(|p| matches!(p, Place::Folder(f) if f == folder)) {
+                shelf.place.set(Place::All)
+            }
+        }
+        self.set(|s| s.folders.retain(|f| f != folder));
+        self.rescan()
+    }
+    pub fn ask_folders(self) {
+        let answer = file_dialog().title("漫画のフォルダを登録").button_label("登録").open_folders();
+        spawn(async move {
+            if let Ok(folders) = answer.await {
+                self.add_folders(folders)
+            }
+        });
+    }
+    /// Whether a place holds a book (reading subscribes).
+    pub fn is_in(self, item: &Item, place: &Place) -> bool {
+        match place {
+            Place::All => true,
+            Place::Favorites => self.is_favorite(&item.path),
+            Place::Folder(folder) => item.path.starts_with(folder),
+        }
+    }
+    pub fn cover_file(self, item: &Item) -> PathBuf {
+        self.kept
+            .with(|k| thumbs::file(&k.paths.thumbs(), &item.path, item.modified, item.size))
+    }
+    fn request(self, item: &Item) -> thumbs::Request {
+        thumbs::Request { book: item.path.clone(), file: self.cover_file(item) }
+    }
+    /// The books in view: their thumbnails come first.
+    pub fn in_view(self, items: &[Item]) {
+        let wanted: Vec<_> = items.iter().map(|i| self.request(i)).collect();
+        let wanted = self.covers.with_untracked(|c| {
+            wanted.into_iter().filter(|r| !c.contains_key(&r.file)).collect()
+        });
+        self.kept.with(|k| k.thumbs.show(wanted))
+    }
+
+    // Favorites.
+
+    pub fn is_favorite(self, path: &Path) -> bool {
+        self.favorites.with(|f| f.contains(path))
+    }
+    pub fn mark<'a>(self, books: impl IntoIterator<Item = &'a Path>, favorite: bool) {
+        self.favorites.update(|f| {
+            for path in books {
+                if favorite {
+                    f.insert(path.into());
+                } else {
+                    f.remove(path);
+                }
+            }
+        });
+        self.save()
+    }
+    pub fn flip_favorite(self, path: &Path) {
+        self.mark([path], !untracked(|| self.is_favorite(path)))
+    }
+    /// A book of the shelf by its path as it was opened (reading
+    /// subscribes): `None` for one outside the registered folders.
+    pub fn on_shelf(self, path: &Path) -> Option<PathBuf> {
+        self.items.with(|items| {
+            let mut paths = items.iter().map(|i| &i.path);
+            paths.clone().find(|p| *p == path).or_else(|| paths.find(|p| same(p, path))).cloned()
+        })
+    }
+
+    // Deleting.
+
+    /// Asks, and moves the books' files to the Recycle Bin.
+    pub fn delete(self, books: Vec<Item>) {
+        if books.is_empty() || self.deleting.get_untracked() {
+            return;
+        }
+        self.deleting.set(true);
+        self.kept.with(|k| {
+            let _ = k.deletes.try_send(books);
+        })
+    }
+    async fn ask_and_delete(self, books: Vec<Item>) {
+        let registered = self.settings.with_untracked(|s| s.folders.clone());
+        let paths: Vec<_> = books.iter().map(|b| b.path.clone()).collect();
+        let look = move || {
+            let plans: Vec<_> = paths.iter().map(|p| trash::plan(p, &registered)).collect();
+            let whole = plans.iter().zip(&paths).any(|(p, path)| !p.keeps_folder && path.is_dir());
+            (plans, whole)
+        };
+        let Ok((plans, whole)) = blocking(look).await else { return };
+        let title = match &books[..] {
+            [one] => format!("「{}」を削除しますか？", one.name),
+            many => format!("{}冊を削除しますか？", many.len()),
+        };
+        let answer = nsh_base::alert_dialog()
+            .title(title)
+            .description(about(&books, &plans, whole))
+            .cancel("cancel", "キャンセル")
+            .destructive("delete", "ごみ箱へ移す")
+            .close_on_escape(true)
+            .show();
+        if !answer.await.is_ok_and(|a| a.action.as_deref() == Some("delete")) {
+            return;
+        }
+        // An open book has its file open.
+        let open: Vec<Tab> = self.tabs.with_untracked(|t| {
+            t.iter().filter(|t| books.iter().any(|b| same(&b.path, &t.path))).cloned().collect()
+        });
+        let active = self.active.get_untracked();
+        batch(|| open.iter().for_each(|t| self.close(t.id)));
+        let done = blocking(move || trash::recycle(plans)).await;
+        let done = done.unwrap_or_else(|_| vec![Err(Failure::Other); books.len()]);
+        let gone: HashSet<_> =
+            books.iter().zip(&done).filter(|(_, d)| d.is_ok()).map(|(b, _)| b.path.clone()).collect();
+        let failed: Vec<_> =
+            books.iter().zip(&done).filter_map(|(b, d)| Some((b, d.err()?))).collect();
+        batch(|| {
+            self.items.update(|i| {
+                *i = Rc::new(i.iter().filter(|i| !gone.contains(&i.path)).cloned().collect())
+            });
+            for shelf in self.shelves.get_untracked() {
+                shelf.forget(&gone, failed.is_empty())
+            }
+            // What is still there opens again.
+            for tab in open.iter().filter(|t| failed.iter().any(|(b, _)| same(&b.path, &t.path))) {
+                self.open(&tab.path, active != Some(tab.id))
+            }
+        });
+        self.rescan();
+        if !failed.is_empty() {
+            let names = listed(failed.iter().map(|(b, _)| b.name.as_str()));
+            let why = if failed.iter().any(|(_, f)| *f == Failure::NoBin) {
+                "ごみ箱を使えないドライブにあるため、完全に消えてしまわないよう削除を中止しました。"
+            } else {
+                "ほかのアプリで開いているか、削除する権限がない可能性があります。"
+            };
+            let _ = nsh_base::alert_dialog()
+                .title(format!("{}冊を削除できませんでした", failed.len()))
+                .description(format!("{names}\n\n{why}"))
+                .cancel("ok", "閉じる")
+                .close_on_escape(true)
+                .show()
+                .await;
+        }
+    }
+
+    /// Opens a book in the app Windows has for its kind of file; a folder
+    /// of pictures in Explorer.
+    pub fn open_outside(self, path: PathBuf) {
+        self.kept.with(|k| {
+            let _ = k.outside.try_send(path);
+        })
+    }
+
+    // Tabs.
+
+    fn next_id(self) -> u64 {
+        self.kept.with(|k| {
+            k.next += 1;
+            k.next - 1
+        })
+    }
+    /// The shelf shown, or the one a closed book comes back to.
+    pub fn here(self) -> Shelf {
+        let id = self.shelf.get_untracked();
+        self.shelves.with_untracked(|s| *s.iter().find(|s| s.id == id).unwrap_or(&s[0]))
+    }
+    pub fn show_shelf(self, id: u64) {
+        batch(|| {
+            self.shelf.set(id);
+            self.active.set(None)
+        })
+    }
+    /// Another shelf, beside the one there is.
+    pub fn open_shelf(self, place: Place) {
+        let shelf = Shelf::new(self, self.next_id(), place);
+        let here = self.here();
+        batch(|| {
+            self.shelves.update(|s| {
+                let at = s.iter().position(|s| *s == here).map_or(s.len(), |i| i + 1);
+                s.insert(at, shelf)
+            });
+            self.show_shelf(shelf.id)
+        })
+    }
+    /// Closes a shelf, but not the last one.
+    pub fn close_shelf(self, id: u64) {
+        let shelves = self.shelves.get_untracked();
+        let Some(i) = shelves.iter().position(|s| s.id == id) else { return };
+        let Some(next) = shelves.get(i + 1).or_else(|| shelves.get(i.checked_sub(1)?)) else {
+            return;
+        };
+        batch(|| {
+            if self.shelf.get_untracked() == id {
+                self.shelf.set(next.id)
+            }
+            self.shelves.update(|s| s.retain(|s| s.id != id))
+        })
+    }
+
+    /// Opens a book, or shows its tab. A picture opens its folder there.
+    pub fn open(self, path: &Path, behind: bool) {
+        let name = path.file_name().map(|n| n.to_string_lossy().into_owned());
+        let picture = name.filter(|n| archive::is_picture(n) && path.is_file());
+        let (path, at) = match (picture, path.parent()) {
+            (Some(name), Some(folder)) => (folder, Some(name)),
+            _ => (path, None),
+        };
+        let open = self.tabs.with_untracked(|t| t.iter().find(|t| same(&t.path, path)).cloned());
+        let id = match open {
+            Some(tab) => {
+                if let (Some(at), Some(reader)) = (at, self.reader_of(tab.id)) {
+                    reader.go_to_name(&at)
+                }
+                tab.id
+            }
+            None => {
+                let id = self.next_id();
+                let tab = Tab { id, path: path.into(), name: library::name(path), at };
+                self.tabs.update(|t| t.push(tab));
+                let record = Record { read: now(), ..self.record(path) };
+                self.set_record(path, record);
+                self.opened.update(|n| *n += 1);
+                id
+            }
+        };
+        if !behind {
+            self.active.set(Some(id))
+        }
+    }
+    pub fn ask_books(self) {
+        let extensions = archive::EXTENSIONS.iter().chain(&archive::PICTURES).copied();
+        let answer = file_dialog()
+            .title("漫画を開く")
+            .filter(FileFilter::new("漫画と画像", extensions))
+            .open_files();
+        spawn(async move {
+            for path in answer.await.unwrap_or_default() {
+                self.open(&path, false)
+            }
+        });
+    }
+    /// Files dropped on the window or given at its start: folders dropped on
+    /// the shelf are registered, everything else opens.
+    pub fn take(self, paths: Vec<PathBuf>, register: bool) {
+        let (folders, files): (Vec<_>, Vec<_>) =
+            paths.into_iter().partition(|p| register && p.is_dir());
+        batch(|| {
+            self.add_folders(folders);
+            for path in files {
+                let name = path.to_string_lossy();
+                if path.is_dir() || archive::is_archive(&path) || archive::is_picture(&name) {
+                    self.open(&path, false)
+                }
+            }
+        })
+    }
+    pub fn close(self, id: u64) {
+        let tabs = self.tabs.get_untracked();
+        let Some(i) = tabs.iter().position(|t| t.id == id) else { return };
+        batch(|| {
+            if self.active.get_untracked() == Some(id) {
+                let next = tabs.get(i + 1).or_else(|| tabs.get(i.checked_sub(1)?));
+                self.active.set(next.map(|t| t.id))
+            }
+            self.tabs.update(|t| t.retain(|t| t.id != id))
+        })
+    }
+    /// Shows the tab `by` places after this one: the shelves, then the books.
+    pub fn cycle(self, by: isize) {
+        let shelves: Vec<_> = self.shelves.with_untracked(|s| s.iter().map(|s| s.id).collect());
+        let books: Vec<_> = self.tabs.with_untracked(|t| t.iter().map(|t| t.id).collect());
+        let at = match self.active.get_untracked() {
+            Some(id) => shelves.len() + books.iter().position(|b| *b == id).unwrap_or(0),
+            None => shelves.iter().position(|s| *s == self.here().id).unwrap_or(0),
+        };
+        let all = (shelves.len() + books.len()) as isize;
+        let to = (at as isize + by).rem_euclid(all) as usize;
+        match shelves.get(to) {
+            Some(id) => self.show_shelf(*id),
+            None => self.active.set(Some(books[to - shelves.len()])),
+        }
+    }
+
+    pub fn add_reader(self, id: u64, reader: Reader) {
+        self.kept.with(|k| k.readers.insert(id, reader));
+        cleanup(move || {
+            self.kept.try_with(|k| k.readers.remove(&id));
+        })
+    }
+    fn reader_of(self, id: u64) -> Option<Reader> {
+        self.kept.with(|k| k.readers.get(&id).copied())
+    }
+    /// The reader shown.
+    pub fn reader(self) -> Option<Reader> {
+        self.reader_of(self.active.get_untracked()?)
+    }
+}

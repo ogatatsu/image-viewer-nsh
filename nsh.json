@@ -1,0 +1,10 @@
+{
+  "name": "漫画ビューア",
+  "id": "com.ogata.image-viewer-nsh",
+  "version": "0.1.0",
+  "build": 1,
+  "singleInstance": true,
+  "rust": ".",
+  "root": "App",
+  "theme": "theme.json"
+}

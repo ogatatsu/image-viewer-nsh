@@ -1,0 +1,668 @@
+//! A book: the pages of an archive or of a folder of pictures, read in any
+//! order from any thread.
+use super::natural;
+use std::fs::File;
+use std::io::{self, Read, Seek, SeekFrom};
+use std::os::windows::fs::FileExt;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
+
+pub const PICTURES: [&str; 14] = [
+    "jpg", "jpeg", "jpe", "jfif", "png", "webp", "gif", "bmp", "tif", "tiff", "avif", "heic",
+    "heif", "jxl",
+];
+pub const EXTENSIONS: [&str; 6] = ["zip", "cbz", "rar", "cbr", "7z", "cb7"];
+// UnRAR calls the Windows crypto API and does not name its library; a
+// debug build has it from another crate, a release build has not.
+#[link(name = "advapi32")]
+unsafe extern "system" {}
+
+/// One page never needs more; a crafted archive could claim to.
+const MAX_PAGE: u64 = 512 << 20;
+
+fn extension(name: &str) -> String {
+    let file = name.rsplit(['/', '\\']).next().unwrap_or(name);
+    file.rsplit_once('.')
+        .map(|(_, e)| e.to_ascii_lowercase())
+        .unwrap_or_default()
+}
+pub fn is_picture(name: &str) -> bool {
+    let file = name.rsplit(['/', '\\']).next().unwrap_or(name);
+    // macOS leaves `__MACOSX/._page.jpg` beside every page.
+    !file.starts_with("._") && PICTURES.contains(&extension(name).as_str())
+}
+/// Whether `path` names an archive a book can be read from (of a split RAR,
+/// only its first part).
+pub fn is_archive(path: &Path) -> bool {
+    let name = path.to_string_lossy();
+    let ext = extension(&name);
+    if ext == "rar"
+        && let Some((_, part)) = name[..name.len() - 4].to_ascii_lowercase().rsplit_once(".part")
+        && let Ok(n) = part.parse::<u32>()
+    {
+        return n == 1;
+    }
+    EXTENSIONS.contains(&ext.as_str())
+}
+
+/// A file read at positions of their own by several threads at once.
+#[derive(Clone)]
+struct SharedFile {
+    file: Arc<File>,
+    at: u64,
+    len: u64,
+    /// What was read last, from `start`: an archive's index is read in
+    /// pieces of a few bytes.
+    buffer: Vec<u8>,
+    start: u64,
+}
+impl SharedFile {
+    fn open(path: &Path) -> io::Result<Self> {
+        let file = File::open(path)?;
+        let len = file.metadata()?.len();
+        Ok(Self { file: Arc::new(file), at: 0, len, buffer: vec![], start: 0 })
+    }
+}
+impl Read for SharedFile {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        const BLOCK: usize = 64 << 10;
+        let kept = self.start..self.start + self.buffer.len() as u64;
+        let n = if buf.len() >= BLOCK && !kept.contains(&self.at) {
+            self.file.seek_read(buf, self.at)?
+        } else {
+            if !kept.contains(&self.at) {
+                self.buffer.resize(BLOCK, 0);
+                let n = self.file.seek_read(&mut self.buffer, self.at);
+                self.buffer.truncate(*n.as_ref().unwrap_or(&0));
+                self.start = self.at;
+                n?;
+            }
+            let ready = &self.buffer[(self.at - self.start) as usize..];
+            let n = ready.len().min(buf.len());
+            buf[..n].copy_from_slice(&ready[..n]);
+            n
+        };
+        self.at += n as u64;
+        Ok(n)
+    }
+}
+impl Seek for SharedFile {
+    fn seek(&mut self, to: SeekFrom) -> io::Result<u64> {
+        let at = match to {
+            SeekFrom::Start(n) => Some(n),
+            SeekFrom::End(n) => self.len.checked_add_signed(n),
+            SeekFrom::Current(n) => self.at.checked_add_signed(n),
+        };
+        self.at = at.ok_or(io::ErrorKind::InvalidInput)?;
+        Ok(self.at)
+    }
+}
+
+type Zip = zip::ZipArchive<SharedFile>;
+
+/// The pages of a compressed stream that only reads from its start (solid
+/// RAR, 7z): one thread unpacks them in stream order into a folder of the
+/// cache, and readers wait for the page they want.
+struct Spool {
+    dir: PathBuf,
+    state: Mutex<Vec<Option<Result<(), String>>>>,
+    ready: Condvar,
+    closed: AtomicBool,
+}
+impl Spool {
+    fn start(
+        pages: usize,
+        root: &Path,
+        unpack: impl FnOnce(&Spool) -> Result<(), String> + Send + 'static,
+    ) -> io::Result<Arc<Self>> {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let dir = root.join(format!(
+            "{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::create_dir_all(&dir)?;
+        let spool = Arc::new(Self {
+            dir,
+            state: Mutex::new(vec![None; pages]),
+            ready: Condvar::new(),
+            closed: AtomicBool::new(false),
+        });
+        let own = spool.clone();
+        std::thread::Builder::new().name("unpack".into()).spawn(move || {
+            let result = unpack(&own);
+            let why = result.err().unwrap_or_else(|| "missing in the archive".into());
+            for page in own.state.lock().unwrap().iter_mut().filter(|p| p.is_none()) {
+                *page = Some(Err(why.clone()));
+            }
+            own.ready.notify_all();
+        })?;
+        Ok(spool)
+    }
+    fn file(&self, page: usize) -> PathBuf {
+        self.dir.join(page.to_string())
+    }
+    fn put(&self, page: usize, bytes: &[u8]) {
+        let result = std::fs::write(self.file(page), bytes).map_err(|e| e.to_string());
+        self.state.lock().unwrap()[page] = Some(result);
+        self.ready.notify_all();
+    }
+    fn closed(&self) -> bool {
+        self.closed.load(Ordering::Relaxed)
+    }
+    fn read(&self, page: usize) -> Result<Vec<u8>, String> {
+        let mut state = self.state.lock().unwrap();
+        loop {
+            match &state[page] {
+                Some(Ok(())) => break,
+                Some(Err(e)) => return Err(e.clone()),
+                None => state = self.ready.wait(state).unwrap(),
+            }
+        }
+        drop(state);
+        std::fs::read(self.file(page)).map_err(|e| e.to_string())
+    }
+}
+/// Dropped with the last reader: stops the unpacking; the folder goes once
+/// its thread has let go of it.
+struct SpoolHandle(Arc<Spool>);
+impl Drop for SpoolHandle {
+    fn drop(&mut self) {
+        self.0.closed.store(true, Ordering::Relaxed);
+        let spool = self.0.clone();
+        std::thread::spawn(move || {
+            while Arc::strong_count(&spool) > 1 {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            let _ = std::fs::remove_dir_all(&spool.dir);
+        });
+    }
+}
+/// Removes what an earlier run that ended early left unpacked. Folders of
+/// processes still running are in use and stay.
+pub fn clear_spools(root: &Path) {
+    let own = format!("{}-", std::process::id());
+    for entry in std::fs::read_dir(root).into_iter().flatten().flatten() {
+        let old = entry
+            .metadata()
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|t| t.elapsed().ok())
+            .is_some_and(|age| age.as_secs() > 24 * 3600);
+        if old && !entry.file_name().to_string_lossy().starts_with(&own) {
+            let _ = std::fs::remove_dir_all(entry.path());
+        }
+    }
+}
+
+enum Source {
+    Folder(Vec<PathBuf>),
+    /// Idle readers, each with its own position; all share the index.
+    Zip(Vec<usize>, Mutex<Vec<Zip>>, Zip),
+    /// Entry names; each read walks the headers to its page.
+    Rar(PathBuf, Vec<PathBuf>),
+    Spool(SpoolHandle),
+}
+
+pub struct Book {
+    pub names: Vec<String>,
+    source: Source,
+    closed: AtomicBool,
+}
+
+impl Book {
+    /// Opens the book at `path`. `spools` is where archives that only read
+    /// from their start are unpacked while the book is open.
+    pub fn open(path: &Path, spools: &Path) -> Result<Self, String> {
+        if path.is_dir() {
+            return Self::folder(path);
+        }
+        // By content first: many a `.cbr` is a ZIP.
+        let mut magic = [0; 6];
+        let n = File::open(path)
+            .and_then(|mut f| f.read(&mut magic))
+            .map_err(|e| e.to_string())?;
+        match &magic[..n] {
+            m if m.starts_with(b"Rar!") => Self::rar(path, spools),
+            m if m.starts_with(b"7z\xBC\xAF\x27\x1C") => Self::seven(path, spools),
+            _ => Self::zip(path),
+        }
+    }
+    pub fn len(&self) -> usize {
+        self.names.len()
+    }
+    pub fn is_empty(&self) -> bool {
+        self.names.is_empty()
+    }
+
+    fn folder(path: &Path) -> Result<Self, String> {
+        let mut files: Vec<(String, PathBuf)> = std::fs::read_dir(path)
+            .map_err(|e| e.to_string())?
+            .flatten()
+            .filter(|e| e.file_type().is_ok_and(|t| !t.is_dir()))
+            .map(|e| (e.file_name().to_string_lossy().into_owned(), e.path()))
+            .filter(|(n, _)| is_picture(n))
+            .collect();
+        files.sort_by(|a, b| natural::compare(&a.0, &b.0));
+        let (names, paths) = files.into_iter().unzip();
+        Ok(Self { names, source: Source::Folder(paths), closed: AtomicBool::new(false) })
+    }
+
+    fn zip(path: &Path) -> Result<Self, String> {
+        let file = SharedFile::open(path).map_err(|e| e.to_string())?;
+        let archive = Zip::new(file).map_err(|e| e.to_string())?;
+        let mut pages: Vec<(String, usize)> = archive
+            .file_names_raw()
+            .enumerate()
+            .map(|(i, raw)| (zip_name(raw), i))
+            .filter(|(n, _)| is_picture(n))
+            .collect();
+        pages.sort_by(|a, b| natural::compare(&a.0, &b.0));
+        let (names, index) = pages.into_iter().unzip();
+        Ok(Self { names, source: Source::Zip(index, Mutex::default(), archive), closed: AtomicBool::new(false) })
+    }
+
+    fn rar(path: &Path, spools: &Path) -> Result<Self, String> {
+        let (names, entries, solid) = rar_pages(path)?;
+        let source = if solid {
+            let (path, wanted, count) = (path.to_owned(), entries, names.len());
+            Source::Spool(SpoolHandle(
+                Spool::start(count, spools, move |spool| {
+                    rar_each(&path, |name| {
+                        if spool.closed() {
+                            return Step::Stop;
+                        }
+                        match wanted.iter().position(|w| w == name) {
+                            Some(page) => Step::Read(page),
+                            None => Step::Skip,
+                        }
+                    }, |page, bytes| spool.put(page, &bytes))
+                })
+                .map_err(|e| e.to_string())?,
+            ))
+        } else {
+            Source::Rar(path.to_owned(), entries)
+        };
+        Ok(Self { names, source, closed: AtomicBool::new(false) })
+    }
+
+    fn seven(path: &Path, spools: &Path) -> Result<Self, String> {
+        let (names, entries) = seven_pages(path)?;
+        let (path, count) = (path.to_owned(), names.len());
+        let spool = Spool::start(count, spools, move |spool| {
+            seven_each(&path, |name, read| {
+                if spool.closed() {
+                    return Ok(false);
+                }
+                if let Some(page) = entries.iter().position(|e| e == name) {
+                    let mut bytes = vec![];
+                    read.take(MAX_PAGE).read_to_end(&mut bytes)?;
+                    spool.put(page, &bytes);
+                }
+                Ok(true)
+            })
+        })
+        .map_err(|e| e.to_string())?;
+        Ok(Self { names, source: Source::Spool(SpoolHandle(spool)), closed: AtomicBool::new(false) })
+    }
+
+    /// Ends the work still going on for the book: its unpacking stops, and
+    /// whoever waits for a page gets an error.
+    pub fn close(&self) {
+        self.closed.store(true, Ordering::Relaxed);
+        if let Source::Spool(s) = &self.source {
+            s.0.closed.store(true, Ordering::Relaxed)
+        }
+    }
+    pub fn is_closed(&self) -> bool {
+        self.closed.load(Ordering::Relaxed)
+    }
+    /// Whether [`Self::read`] of the page would not wait for the unpacking.
+    pub fn is_ready(&self, page: usize) -> bool {
+        match &self.source {
+            Source::Spool(s) => s.0.state.lock().unwrap()[page].is_some(),
+            _ => true,
+        }
+    }
+    /// The picture size of a page, read from the start of its file where
+    /// the archive allows it.
+    pub fn size(&self, page: usize) -> Option<(u32, u32)> {
+        const HEAD: u64 = 64 << 10;
+        let head = match &self.source {
+            Source::Folder(paths) => File::open(&paths[page]).ok().and_then(|f| {
+                let mut head = vec![];
+                f.take(HEAD).read_to_end(&mut head).ok()?;
+                Some(head)
+            }),
+            Source::Zip(index, ..) => self.zip_entry(index[page], HEAD).ok(),
+            _ => None,
+        };
+        head.and_then(|h| super::picture::size(&h))
+            .or_else(|| super::picture::size(&self.read(page).ok()?))
+    }
+    fn zip_entry(&self, index: usize, limit: u64) -> Result<Vec<u8>, String> {
+        let Source::Zip(_, idle, first) = &self.source else {
+            return Err("not a zip".into());
+        };
+        let taken = idle.lock().unwrap().pop();
+        let mut zip = taken.unwrap_or_else(|| first.clone());
+        let bytes = zip_entry(&mut zip, index, limit);
+        idle.lock().unwrap().push(zip);
+        bytes
+    }
+
+    /// The bytes of a page's file. Blocks: on the disk, and for a page not
+    /// unpacked yet on the thread that unpacks it.
+    pub fn read(&self, page: usize) -> Result<Vec<u8>, String> {
+        match &self.source {
+            Source::Folder(paths) => std::fs::read(&paths[page]).map_err(|e| e.to_string()),
+            Source::Zip(index, ..) => self.zip_entry(index[page], MAX_PAGE),
+            Source::Rar(path, entries) => {
+                let mut found = None;
+                rar_each(path, |name| {
+                    if name == entries[page] { Step::Last(page) } else { Step::Skip }
+                }, |_, bytes| found = Some(bytes))?;
+                found.ok_or_else(|| "missing in the archive".into())
+            }
+            Source::Spool(spool) => spool.0.read(page),
+        }
+    }
+}
+
+/// The first page of the book at `path`, without unpacking more of it than
+/// the page needs.
+pub fn cover(path: &Path) -> Result<Vec<u8>, String> {
+    let mut magic = [0; 6];
+    if path.is_file() {
+        let n = File::open(path)
+            .and_then(|mut f| f.read(&mut magic))
+            .map_err(|e| e.to_string())?;
+        if magic[..n].starts_with(b"Rar!") {
+            let (_, entries, _) = rar_pages(path)?;
+            let first = entries.first().ok_or("no pictures")?;
+            let mut found = None;
+            rar_each(path, |name| {
+                if name == first { Step::Last(0) } else { Step::Skip }
+            }, |_, bytes| found = Some(bytes))?;
+            return found.ok_or_else(|| "missing in the archive".into());
+        }
+        if magic[..n].starts_with(b"7z\xBC\xAF\x27\x1C") {
+            let (_, entries) = seven_pages(path)?;
+            let first = entries.first().ok_or("no pictures")?;
+            let file = SharedFile::open(path).map_err(|e| e.to_string())?;
+            let mut reader = sevenz_rust2::ArchiveReader::new(file, sevenz_rust2::Password::empty())
+                .map_err(|e| e.to_string())?;
+            return reader.read_file(first).map_err(|e| e.to_string());
+        }
+    }
+    let book = Book::open(path, Path::new(""))?;
+    if book.is_empty() {
+        return Err("no pictures".into());
+    }
+    book.read(0)
+}
+
+/// What a book's file says of it, without unpacking anything.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Facts {
+    pub kind: &'static str,
+    pub pages: usize,
+    /// Of all its files.
+    pub bytes: u64,
+}
+pub fn facts(path: &Path) -> Result<Facts, String> {
+    let sum = |files: &[PathBuf]| {
+        files.iter().filter_map(|f| std::fs::metadata(f).ok()).map(|m| m.len()).sum()
+    };
+    if path.is_dir() {
+        let book = Book::folder(path)?;
+        let Source::Folder(files) = &book.source else { return Err("not a folder".into()) };
+        return Ok(Facts { kind: "画像フォルダ", pages: book.len(), bytes: sum(files) });
+    }
+    let mut magic = [0; 6];
+    let n = File::open(path).and_then(|mut f| f.read(&mut magic)).map_err(|e| e.to_string())?;
+    let (kind, pages) = match &magic[..n] {
+        m if m.starts_with(b"Rar!") => ("RARアーカイブ", rar_pages(path)?.0.len()),
+        m if m.starts_with(b"7z\xBC\xAF\x27\x1C") => ("7zアーカイブ", seven_pages(path)?.0.len()),
+        _ => ("ZIPアーカイブ", Book::zip(path)?.len()),
+    };
+    Ok(Facts { kind, pages, bytes: sum(&super::trash::volumes(path)) })
+}
+
+fn zip_entry(zip: &mut Zip, index: usize, limit: u64) -> Result<Vec<u8>, String> {
+    let file = zip.by_index(index).map_err(|e| e.to_string())?;
+    let mut bytes = Vec::with_capacity(file.size().min(limit).min(64 << 20) as usize);
+    file.take(limit)
+        .read_to_end(&mut bytes)
+        .map_err(|e| e.to_string())?;
+    Ok(bytes)
+}
+/// A ZIP's names carry no reliable encoding: UTF-8 when they are valid as
+/// that, else what Japanese Windows writes.
+fn zip_name(raw: &[u8]) -> String {
+    let name = match std::str::from_utf8(raw) {
+        Ok(name) => name.to_owned(),
+        Err(_) => encoding_rs::SHIFT_JIS.decode(raw).0.into_owned(),
+    };
+    name.replace('\\', "/")
+}
+
+enum Step {
+    Skip,
+    Read(usize),
+    /// Reads this one and ends the walk.
+    Last(usize),
+    Stop,
+}
+/// Walks a RAR's files in archive order.
+fn rar_each(
+    path: &Path,
+    mut choose: impl FnMut(&Path) -> Step,
+    mut take: impl FnMut(usize, Vec<u8>),
+) -> Result<(), String> {
+    let mut archive = unrar::Archive::new(path)
+        .open_for_processing()
+        .map_err(|e| e.to_string())?;
+    while let Some(header) = archive.read_header().map_err(|e| e.to_string())? {
+        let step = choose(&header.entry().filename);
+        let (page, last) = match step {
+            Step::Stop => return Ok(()),
+            Step::Skip => {
+                archive = header.skip().map_err(|e| e.to_string())?;
+                continue;
+            }
+            Step::Read(page) => (page, false),
+            Step::Last(page) => (page, true),
+        };
+        if header.entry().unpacked_size > MAX_PAGE {
+            return Err("page too large".into());
+        }
+        let (bytes, next) = header.read().map_err(|e| e.to_string())?;
+        take(page, bytes);
+        if last {
+            return Ok(());
+        }
+        archive = next;
+    }
+    Ok(())
+}
+/// A RAR's pages in reading order: their names, their entries, and whether
+/// the archive is solid.
+fn rar_pages(path: &Path) -> Result<(Vec<String>, Vec<PathBuf>, bool), String> {
+    let list = unrar::Archive::new(path)
+        .open_for_listing()
+        .map_err(|e| e.to_string())?;
+    let solid = list.is_solid();
+    let mut pages: Vec<(String, PathBuf)> = vec![];
+    for entry in list {
+        let entry = entry.map_err(|e| e.to_string())?;
+        let name = entry.filename.to_string_lossy().replace('\\', "/");
+        if entry.is_encrypted() {
+            return Err("password protected".into());
+        }
+        if entry.is_file() && is_picture(&name) {
+            pages.push((name, entry.filename));
+        }
+    }
+    pages.sort_by(|a, b| natural::compare(&a.0, &b.0));
+    let (names, entries) = pages.into_iter().unzip();
+    Ok((names, entries, solid))
+}
+
+fn seven_pages(path: &Path) -> Result<(Vec<String>, Vec<String>), String> {
+    let archive = sevenz_rust2::Archive::open(path).map_err(|e| e.to_string())?;
+    let mut pages: Vec<(String, String)> = archive
+        .files
+        .iter()
+        .filter(|f| f.has_stream && !f.is_directory)
+        .map(|f| (f.name.replace('\\', "/"), f.name.clone()))
+        .filter(|(n, _)| is_picture(n))
+        .collect();
+    pages.sort_by(|a, b| natural::compare(&a.0, &b.0));
+    Ok(pages.into_iter().unzip())
+}
+fn seven_each(
+    path: &Path,
+    mut each: impl FnMut(&str, &mut dyn Read) -> io::Result<bool>,
+) -> Result<(), String> {
+    let file = SharedFile::open(path).map_err(|e| e.to_string())?;
+    let mut reader = sevenz_rust2::ArchiveReader::new(file, sevenz_rust2::Password::empty())
+        .map_err(|e| e.to_string())?;
+    reader
+        .for_each_entries(|entry, read| Ok(each(&entry.name, read)?))
+        .map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+pub mod tests {
+    use super::*;
+    use std::io::Write;
+
+    /// A book whose pages are unpacked as they are sent.
+    pub fn unpacking(spools: &Path, pages: usize) -> (std::sync::mpsc::Sender<(usize, Vec<u8>)>, Book) {
+        let (send, sent) = std::sync::mpsc::channel();
+        let spool = Spool::start(pages, spools, move |spool| {
+            sent.iter().for_each(|(page, bytes): (usize, Vec<u8>)| spool.put(page, &bytes));
+            Ok(())
+        })
+        .unwrap();
+        let names = (0..pages).map(|p| format!("{p}.jpg")).collect();
+        (send, Book { names, source: Source::Spool(SpoolHandle(spool)), closed: AtomicBool::new(false) })
+    }
+    pub fn write_zip(path: &Path, files: &[(&[u8], &[u8])]) {
+        // Written by hand (stored, no CRC checks skipped): the names' bytes
+        // must be exactly those given, whatever their encoding.
+        let (mut out, mut central) = (vec![], vec![]);
+        for (name, data) in files {
+            let at = out.len() as u32;
+            let mut crc = !0u32;
+            for b in *data {
+                crc ^= *b as u32;
+                for _ in 0..8 {
+                    crc = crc >> 1 ^ if crc & 1 == 1 { 0xEDB88320 } else { 0 };
+                }
+            }
+            let mut common = vec![20, 0, 0, 0, 0, 0, 0, 0, 0x21, 0];
+            common.extend((!crc).to_le_bytes());
+            common.extend((data.len() as u32).to_le_bytes());
+            common.extend((data.len() as u32).to_le_bytes());
+            common.extend((name.len() as u16).to_le_bytes());
+            common.extend([0, 0]);
+            out.extend(b"PK\x03\x04");
+            out.extend(&common);
+            out.extend(*name);
+            out.extend(*data);
+            central.extend(b"PK\x01\x02\x14\0");
+            central.extend(&common);
+            central.extend([0; 10]);
+            central.extend(at.to_le_bytes());
+            central.extend(*name);
+        }
+        let (at, len, n) = (out.len() as u32, central.len() as u32, files.len() as u16);
+        out.extend(central);
+        out.extend(b"PK\x05\x06\0\0\0\0");
+        out.extend(n.to_le_bytes());
+        out.extend(n.to_le_bytes());
+        out.extend(len.to_le_bytes());
+        out.extend(at.to_le_bytes());
+        out.extend([0, 0]);
+        std::fs::write(path, out).unwrap();
+    }
+
+    #[test]
+    fn zip_pages_are_sorted_and_read_from_many_threads() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.cbz");
+        let (sjis, _, _) = encoding_rs::SHIFT_JIS.encode("第1話/表紙.jpg");
+        write_zip(
+            &path,
+            &[
+                (b"z/10.jpg", b"ten"),
+                (b"z/2.jpg", b"two"),
+                (b"z/readme.txt", b"no"),
+                (b"__MACOSX/z/._2.jpg", b"no"),
+                (&sjis, b"cover"),
+            ],
+        );
+        let book = Book::open(&path, dir.path()).unwrap();
+        assert_eq!(book.names, ["z/2.jpg", "z/10.jpg", "第1話/表紙.jpg"]);
+        std::thread::scope(|s| {
+            for _ in 0..8 {
+                s.spawn(|| {
+                    assert_eq!(book.read(0).unwrap(), b"two");
+                    assert_eq!(book.read(2).unwrap(), b"cover");
+                });
+            }
+        });
+        assert_eq!(cover(&path).unwrap(), b"two");
+    }
+    #[test]
+    fn folders_and_extensions() {
+        let dir = tempfile::tempdir().unwrap();
+        for n in ["2.png", "10.PNG", "x.txt"] {
+            File::create(dir.path().join(n)).unwrap().write_all(n.as_bytes()).unwrap();
+        }
+        let book = Book::open(dir.path(), dir.path()).unwrap();
+        assert_eq!(book.names, ["2.png", "10.PNG"]);
+        assert_eq!(book.read(1).unwrap(), b"10.PNG");
+        assert!(is_archive(Path::new("a.CBR")) && is_archive(Path::new("a.part1.rar")));
+        assert!(!is_archive(Path::new("a.part02.rar")) && !is_archive(Path::new("a.txt")));
+    }
+    #[test]
+    fn seven_zip_unpacks_in_the_background_and_cleans_up() {
+        let dir = tempfile::tempdir().unwrap();
+        let (src, spools) = (dir.path().join("src"), dir.path().join("spools"));
+        std::fs::create_dir_all(&src).unwrap();
+        for i in 1..=12 {
+            std::fs::write(src.join(format!("{i}.jpg")), format!("page {i}")).unwrap();
+        }
+        let path = dir.path().join("a.cb7");
+        let mut w = sevenz_rust2::ArchiveWriter::create(&path).unwrap();
+        w.push_source_path(&src, |_| true).unwrap();
+        w.finish().unwrap();
+        let book = Book::open(&path, &spools).unwrap();
+        assert_eq!(book.len(), 12);
+        assert_eq!(book.read(11).unwrap(), b"page 12");
+        assert_eq!(book.read(0).unwrap(), b"page 1");
+        assert_eq!(cover(&path).unwrap(), b"page 1");
+        drop(book);
+        for _ in 0..100 {
+            if std::fs::read_dir(&spools).unwrap().next().is_none() {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        panic!("the unpacked pages stayed");
+    }
+    #[test]
+    fn broken_archives_are_errors() {
+        let dir = tempfile::tempdir().unwrap();
+        for (name, bytes) in [("a.zip", &b"PK\x03\x04junk"[..]), ("a.rar", b"Rar!junk"), ("a.7z", b"7z\xBC\xAF\x27\x1Cjunk"), ("e.zip", b"")] {
+            let path = dir.path().join(name);
+            std::fs::write(&path, bytes).unwrap();
+            assert!(Book::open(&path, dir.path()).is_err(), "{name}");
+            assert!(cover(&path).is_err(), "{name}");
+        }
+    }
+}

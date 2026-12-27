@@ -1,0 +1,311 @@
+//! Taking books off the disk: into the Recycle Bin or not at all.
+use super::archive;
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
+use std::time::Duration;
+
+/// What goes when a book is deleted.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Plan {
+    pub book: PathBuf,
+    pub files: Vec<PathBuf>,
+    /// The book is a folder that stays, for what else is in it.
+    pub keeps_folder: bool,
+}
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Failure {
+    /// Its drive has no Recycle Bin, so it would have been gone for good.
+    NoBin,
+    Other,
+}
+
+/// Where files go in place of the Recycle Bin, in tests.
+#[doc(hidden)]
+pub static STAND_IN: OnceLock<PathBuf> = OnceLock::new();
+
+fn lower(path: &Path) -> String {
+    path.to_string_lossy().to_lowercase()
+}
+/// What the system leaves in folders by itself.
+fn is_litter(name: &str) -> bool {
+    matches!(name.to_lowercase().as_str(), "thumbs.db" | "desktop.ini" | ".ds_store")
+        || name.starts_with("._")
+}
+
+/// What to delete for `book`. A folder goes as a whole only when it holds
+/// nothing but the book's pictures and is not one of the `registered`: other
+/// books, or the whole library, may be under it.
+pub fn plan(book: &Path, registered: &[PathBuf]) -> Plan {
+    let whole = Plan { book: book.into(), files: vec![book.into()], keeps_folder: false };
+    if !book.is_dir() {
+        return Plan { files: volumes(book), ..whole };
+    }
+    let mut only_pictures = !registered.iter().any(|r| lower(r) == lower(book));
+    let mut files = vec![];
+    match std::fs::read_dir(book) {
+        Err(_) => only_pictures = false,
+        Ok(entries) => {
+            for entry in entries {
+                let Ok(entry) = entry else {
+                    only_pictures = false;
+                    continue;
+                };
+                let name = entry.file_name().to_string_lossy().into_owned();
+                let file = entry.file_type().is_ok_and(|t| t.is_file());
+                if file && archive::is_picture(&name) {
+                    files.push(entry.path())
+                } else if !(file && is_litter(&name)) {
+                    only_pictures = false
+                }
+            }
+        }
+    }
+    if only_pictures { whole } else { Plan { files, keeps_folder: true, ..whole } }
+}
+/// The files of an archive: a split RAR has more than the one it shows as.
+pub(super) fn volumes(book: &Path) -> Vec<PathBuf> {
+    let mut files = vec![book.to_owned()];
+    let name = |p: &Path| p.file_name().map(|n| n.to_string_lossy().to_lowercase());
+    let Some(first) = name(book) else { return files };
+    let Some(stem) = first.strip_suffix(".rar") else { return files };
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    let parts = stem.rsplit_once(".part").filter(|(_, n)| digits(n)).map(|(base, _)| base);
+    let belongs = |other: &str| match parts {
+        Some(base) => other
+            .strip_prefix(base)
+            .and_then(|r| r.strip_prefix(".part"))
+            .and_then(|r| r.strip_suffix(".rar"))
+            .is_some_and(digits),
+        // The older names: book.rar, book.r00, book.r01 …
+        None => other
+            .strip_prefix(stem)
+            .and_then(|r| r.strip_prefix(".r"))
+            .is_some_and(|n| n.len() == 2 && digits(n)),
+    };
+    for entry in book.parent().and_then(|p| std::fs::read_dir(p).ok()).into_iter().flatten().flatten() {
+        let path = entry.path();
+        if name(&path).is_some_and(|n| n != first && belongs(&n)) && path.is_file() {
+            files.push(path)
+        }
+    }
+    files
+}
+
+/// Moves the files of each plan to the Recycle Bin; what became of each, in
+/// their order. Blocks.
+pub fn recycle(plans: Vec<Plan>) -> Vec<Result<(), Failure>> {
+    let count = plans.len();
+    // The shell wants an apartment of its own, so a thread of its own.
+    let work = std::thread::spawn(move || {
+        let _apartment = shell::Apartment::enter();
+        plans.iter().map(|p| one(&p.files)).collect()
+    });
+    work.join().unwrap_or_else(|_| vec![Err(Failure::Other); count])
+}
+fn one(files: &[PathBuf]) -> Result<(), Failure> {
+    let mut last = Ok(());
+    // A page of it may still be being read.
+    for wait in [0, 300, 1000] {
+        std::thread::sleep(Duration::from_millis(wait));
+        let left: Vec<_> = files.iter().filter(|f| f.exists()).collect();
+        if left.is_empty() {
+            return Ok(());
+        }
+        last = match STAND_IN.get() {
+            Some(bin) => left.iter().try_for_each(|f| {
+                let to = bin.join(f.file_name().unwrap_or_default());
+                std::fs::rename(f, to).map_err(|_| Failure::Other)
+            }),
+            None => shell::recycle(&left),
+        };
+        if last != Err(Failure::Other) {
+            break;
+        }
+    }
+    last
+}
+
+mod shell {
+    use super::Failure;
+    use std::cell::Cell;
+    use std::path::PathBuf;
+    use std::rc::Rc;
+    use windows::Win32::Foundation::E_ABORT;
+    use windows::Win32::System::Com::*;
+    use windows::Win32::UI::Shell::*;
+    use windows::core::{HRESULT, HSTRING, PCWSTR, Ref, Result, implement};
+
+    pub struct Apartment(bool);
+    impl Apartment {
+        pub fn enter() -> Self {
+            // SAFETY: undone on the same thread, as this is dropped.
+            Self(unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }.is_ok())
+        }
+    }
+    impl Drop for Apartment {
+        fn drop(&mut self) {
+            if self.0 {
+                // SAFETY: paired with the call that succeeded in `enter`.
+                unsafe { CoUninitialize() }
+            }
+        }
+    }
+
+    /// Stops the deletion of anything the shell would not put in the bin.
+    /// It says so only here: asked not to confirm, it would delete a file on
+    /// a network drive for good without a word.
+    #[implement(IFileOperationProgressSink)]
+    struct OnlyToBin {
+        refused: Rc<Cell<bool>>,
+        failed: Rc<Cell<bool>>,
+    }
+    impl IFileOperationProgressSink_Impl for OnlyToBin_Impl {
+        fn PreDeleteItem(&self, flags: u32, _: Ref<IShellItem>) -> Result<()> {
+            if flags & TSF_DELETE_RECYCLE_IF_POSSIBLE.0 as u32 == 0 {
+                self.refused.set(true);
+                return Err(E_ABORT.into());
+            }
+            Ok(())
+        }
+        fn PostDeleteItem(&self, _: u32, _: Ref<IShellItem>, done: HRESULT, _: Ref<IShellItem>) -> Result<()> {
+            if done.is_err() {
+                self.failed.set(true)
+            }
+            Ok(())
+        }
+        fn StartOperations(&self) -> Result<()> {
+            Ok(())
+        }
+        fn FinishOperations(&self, _: HRESULT) -> Result<()> {
+            Ok(())
+        }
+        fn PreRenameItem(&self, _: u32, _: Ref<IShellItem>, _: &PCWSTR) -> Result<()> {
+            Ok(())
+        }
+        fn PostRenameItem(&self, _: u32, _: Ref<IShellItem>, _: &PCWSTR, _: HRESULT, _: Ref<IShellItem>) -> Result<()> {
+            Ok(())
+        }
+        fn PreMoveItem(&self, _: u32, _: Ref<IShellItem>, _: Ref<IShellItem>, _: &PCWSTR) -> Result<()> {
+            Ok(())
+        }
+        fn PostMoveItem(&self, _: u32, _: Ref<IShellItem>, _: Ref<IShellItem>, _: &PCWSTR, _: HRESULT, _: Ref<IShellItem>) -> Result<()> {
+            Ok(())
+        }
+        fn PreCopyItem(&self, _: u32, _: Ref<IShellItem>, _: Ref<IShellItem>, _: &PCWSTR) -> Result<()> {
+            Ok(())
+        }
+        fn PostCopyItem(&self, _: u32, _: Ref<IShellItem>, _: Ref<IShellItem>, _: &PCWSTR, _: HRESULT, _: Ref<IShellItem>) -> Result<()> {
+            Ok(())
+        }
+        fn PreNewItem(&self, _: u32, _: Ref<IShellItem>, _: &PCWSTR) -> Result<()> {
+            Ok(())
+        }
+        fn PostNewItem(&self, _: u32, _: Ref<IShellItem>, _: &PCWSTR, _: &PCWSTR, _: u32, _: HRESULT, _: Ref<IShellItem>) -> Result<()> {
+            Ok(())
+        }
+        fn UpdateProgress(&self, _: u32, _: u32) -> Result<()> {
+            Ok(())
+        }
+        fn ResetTimer(&self) -> Result<()> {
+            Ok(())
+        }
+        fn PauseTimer(&self) -> Result<()> {
+            Ok(())
+        }
+        fn ResumeTimer(&self) -> Result<()> {
+            Ok(())
+        }
+    }
+
+    pub fn recycle(files: &[&PathBuf]) -> std::result::Result<(), Failure> {
+        let (refused, failed) = (Rc::new(Cell::new(false)), Rc::new(Cell::new(false)));
+        let sink: IFileOperationProgressSink =
+            OnlyToBin { refused: refused.clone(), failed: failed.clone() }.into();
+        let run = || -> Result<bool> {
+            // SAFETY: COM objects made and used on this thread alone, in the
+            // apartment `recycle` above entered.
+            unsafe {
+                let operation: IFileOperation =
+                    CoCreateInstance(&FileOperation, None, CLSCTX_INPROC_SERVER)?;
+                operation.SetOperationFlags(
+                    FOF_ALLOWUNDO
+                        | FOF_NOCONFIRMATION
+                        // Asks after all about a file too large for the bin.
+                        | FOF_WANTNUKEWARNING
+                        | FOF_NOERRORUI
+                        | FOF_SILENT
+                        | FOFX_RECYCLEONDELETE,
+                )?;
+                for file in files {
+                    let name = HSTRING::from(file.as_path());
+                    let item: IShellItem = SHCreateItemFromParsingName(&name, None)?;
+                    operation.DeleteItem(&item, &sink)?;
+                }
+                operation.PerformOperations()?;
+                Ok(!operation.GetAnyOperationsAborted()?.as_bool())
+            }
+        };
+        let done = run();
+        if refused.get() {
+            return Err(Failure::NoBin);
+        }
+        match done {
+            Ok(true) if !failed.get() => Ok(()),
+            other => {
+                log::warn!("not recycled: {files:?}: {other:?}");
+                Err(Failure::Other)
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn names(plan: &Plan) -> Vec<String> {
+        let mut names: Vec<_> =
+            plan.files.iter().map(|f| f.file_name().unwrap().to_string_lossy().into_owned()).collect();
+        names.sort();
+        names
+    }
+    #[test]
+    fn a_folder_goes_whole_only_when_it_is_all_the_book() {
+        let dir = tempfile::tempdir().unwrap();
+        let at = |p: &str| {
+            let p = dir.path().join(p);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, "x").unwrap();
+        };
+        for p in [
+            "cover.jpg", "a/1.jpg", "a/Thumbs.db", "b/1.jpg", "b/2.png", "b/other.zip", "c/1.jpg",
+            "c/sub/1.jpg", "d/1.jpg", "d/notes.txt",
+        ] {
+            at(p)
+        }
+        let root = [dir.path().to_owned()];
+        let of = |p: &str| plan(&dir.path().join(p), &root);
+        assert_eq!(of("a").files, [dir.path().join("a")]);
+        assert!(!of("a").keeps_folder);
+        assert_eq!(names(&of("b")), ["1.jpg", "2.png"]);
+        assert_eq!(names(&of("c")), ["1.jpg"]);
+        assert_eq!(names(&of("d")), ["1.jpg"]);
+        assert!(of("d").keeps_folder);
+        // The library's own folder never goes, whatever it holds.
+        assert_eq!(names(&plan(dir.path(), &root)), ["cover.jpg"]);
+        assert_eq!(names(&plan(&dir.path().join("a"), &[dir.path().join("A")])), ["1.jpg"]);
+    }
+    #[test]
+    fn a_split_archive_goes_with_its_parts() {
+        let dir = tempfile::tempdir().unwrap();
+        for name in [
+            "x.part1.rar", "x.part2.rar", "x.part10.rar", "x.rar", "x.r00", "x.r01", "xy.r00",
+            "x 2.part1.rar", "x.zip",
+        ] {
+            std::fs::write(dir.path().join(name), "x").unwrap();
+        }
+        let of = |n: &str| names(&plan(&dir.path().join(n), &[]));
+        assert_eq!(of("x.part1.rar"), ["x.part1.rar", "x.part10.rar", "x.part2.rar"]);
+        assert_eq!(of("x.rar"), ["x.r00", "x.r01", "x.rar"]);
+        assert_eq!(of("x.zip"), ["x.zip"]);
+    }
+}

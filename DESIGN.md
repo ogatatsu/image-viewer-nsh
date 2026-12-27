@@ -1,0 +1,70 @@
+# 漫画ビューア
+
+A Windows desktop manga viewer for pointer and keyboard. No mobile, web or
+terminal target. One window: a 40 point strip of tabs that is also the title
+bar, and under it either a shelf or an open book. The shelves come first, then
+the books; there is always one shelf. Each has its own folder, search, order and
+choice, and is as it was left when it shows again.
+
+## Foundation
+
+- Colors are theme roles only. The app adds five to theme.json: `selected`
+  (a chosen tab, folder or cell), `mark` (the mark of a chosen cover) with `on-mark` for ink on it,
+  `favorite` (the star of a favorite), and `stage` (the surface around the pages,
+  a step off the background so white pages have an edge).
+- Sizes come from `ui::size`: 4 point steps, 28 point controls, 13 point
+  text, 6 point corners (4 inside a padded control).
+- One icon family, Lucide, drawn by `ui::icon`.
+- Hover is the `muted` wash, selection is `selected`, pressing scales a
+  button to 0.97 and deepens a row. Keyboard focus is a 2 point ring.
+- A tab takes the strip's whole height, though its fill is 28 points: the top
+  edge of the screen is the easiest place to hit.
+- Icon-only buttons have a name, and a tip with their shortcut.
+
+## Shelf
+
+Registered folders on the left, their books as covers on the right. Folders
+are searched to any depth; a book is an archive or a folder that holds
+pictures. A cover shows its title on two lines. How far a book was read is not kept. A
+click moves the focus there, a double click or Enter opens the book in a tab,
+the middle button opens it behind, and Ctrl chooses it. Shift and Ctrl with the keys choose as in Explorer,
+except that moving by itself never lets go of what is chosen. Covers have no
+tip: the details panel has the whole title. The focus ring shows
+after a click too, and the covers have the focus whenever the shelf comes up. The
+grid is one stop of Tab; the arrows move in it, and it scrolls only as far as
+it takes to have the whole cover in view. Favorites are a place of
+their own beside the folders. A star is on a favorite's cover, and comes under
+the pointer on the others. On the right a 248 point panel says what is known
+of the book in focus; it can be put away, and leaves by itself when the covers
+need the room.
+
+## Reader
+
+Pages are read right to left unless the book is set otherwise, two at a time,
+with the cover alone. A wide page is a spread by itself. The slider runs the
+way the book is read. The book can be deleted from its bar, always after a
+question; its tab closes, and comes back if the file could not go. In full screen the strip and the bar leave the page and
+come back when the pointer touches the top or bottom edge. Dragging the
+strip takes the window out of full screen and goes on moving it.
+
+## Motion inventory
+
+- All controls: hover, press and selection colors over 120 ms ease-out;
+  buttons scale to 0.97. Zero under reduced motion.
+- Turning a page: instant, on purpose. It is the most repeated act in the
+  app, and any transition delays reading. The page before stays until the
+  next is ready, so nothing flashes.
+- Selected segment: the raised option fades over 120 ms.
+- Covers: fade in over 180 ms once made; instant under reduced motion.
+- Choosing books: the marks and the line around a chosen cover fade over
+  120 ms. The toolbar swaps at once: it is another set of commands.
+- The star on a cover: fades over 120 ms and scales when pressed; its shape
+  swaps at once.
+- Full screen chrome: the strip and the bar slide 40 points over 180 ms
+  ease-out; instant under reduced motion.
+- Opening a book: a spinner, only after 200 ms.
+- Scanning: the refresh icon spins; under reduced motion only its label
+  changes.
+- The details panel: in and out at once, as the covers are laid out anew with
+  it. Facts still being read show as "…".
+- Files dragged over the window: the drop wash fades in over 120 ms.

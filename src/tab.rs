@@ -1,0 +1,182 @@
+//! A shelf tab: which books it lists, and those chosen in it. Every shelf has
+//! its own; the books themselves and what is remembered are in [`State`].
+use crate::data::library::{self, Item};
+use crate::data::natural;
+use crate::data::store::Sort;
+use crate::state::{Place, State};
+use nsh_core::prelude::*;
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+
+#[derive(Clone, Copy)]
+pub struct Shelf {
+    pub id: u64,
+    pub state: State,
+    pub place: Signal<Place>,
+    pub query: Signal<String>,
+    pub sort: Signal<Sort>,
+    /// The field the query is typed in.
+    pub search: ElementRef,
+    /// The book the keys act on.
+    pub focused: Signal<Option<Item>>,
+    /// Counts the times the covers are to take the keyboard focus.
+    pub to_covers: Signal<u64>,
+    /// Presses choose books.
+    pub choosing: Signal<bool>,
+    /// The books chosen; those a search or another folder hides are not
+    /// acted on (see `chosen_shown`).
+    pub chosen: Signal<HashSet<PathBuf>>,
+    /// Where a range of chosen books starts.
+    start: Signal<Option<PathBuf>>,
+}
+impl PartialEq for Shelf {
+    fn eq(&self, other: &Self) -> bool {
+        self.id == other.id
+    }
+}
+
+impl Shelf {
+    /// Its signals belong to nothing that closes: what asks for a new tab may
+    /// be a menu, and tasks may still look at a tab just closed.
+    pub fn new(state: State, id: u64, place: Place) -> Self {
+        let sort = state.settings.with_untracked(|s| s.sort);
+        Owner::detached().run(|| Self {
+            id,
+            state,
+            place: signal(place),
+            query: signal(String::new()),
+            sort: signal(sort),
+            search: element_ref(),
+            focused: signal(None),
+            to_covers: signal(0),
+            choosing: signal(false),
+            chosen: signal_with(HashSet::new(), SignalEquals::Never),
+            start: signal(None),
+        })
+    }
+    /// Whether the window shows it.
+    pub fn showing(self) -> bool {
+        self.state.active.get().is_none() && self.state.shelf.get() == self.id
+    }
+    /// What its tab says: a shelf by itself needs no telling apart.
+    pub fn name(self) -> String {
+        if self.state.shelves.with(|s| s.len() < 2) {
+            return "本棚".into();
+        }
+        self.place.with(|p| match p {
+            Place::All => "本棚".into(),
+            Place::Favorites => "お気に入り".into(),
+            Place::Folder(f) => library::name(f),
+        })
+    }
+    /// Orders this shelf, and those opened from now on.
+    pub fn sort_by(self, sort: Sort) {
+        self.sort.set(sort);
+        self.state.set(|s| s.sort = sort)
+    }
+    /// The books it shows, in its order.
+    pub fn shown(self) -> Rc<Vec<Item>> {
+        let s = self.state;
+        let place = self.place.get();
+        let query = self.query.get().to_lowercase();
+        let words: Vec<_> = query.split_whitespace().collect();
+        let items = s.items.get();
+        let mut shown: Vec<Item> = items
+            .iter()
+            .filter(|i| s.is_in(i, &place))
+            .filter(|i| {
+                let name = i.name.to_lowercase();
+                words.iter().all(|w| name.contains(w))
+            })
+            .cloned()
+            .collect();
+        shown.sort_by(|a, b| {
+            natural::compare(&a.name, &b.name).then_with(|| a.path.cmp(&b.path))
+        });
+        match self.sort.get() {
+            Sort::Name => {}
+            Sort::Updated => shown.sort_by_key(|i| std::cmp::Reverse(i.modified)),
+            Sort::Read => {
+                s.opened.get();
+                s.reading.with_untracked(|r| {
+                    shown.sort_by_key(|i| std::cmp::Reverse(r.get(&i.path).map_or(0, |p| p.read)))
+                })
+            }
+        }
+        Rc::new(shown)
+    }
+
+    // Choosing.
+
+    pub fn choose(self, on: bool) {
+        batch(|| {
+            self.choosing.set(on);
+            self.chosen.update(|c| c.clear());
+            self.start.set(None)
+        })
+    }
+    /// Chooses a book or lets it go.
+    pub fn toggle(self, path: &Path) {
+        batch(|| {
+            self.choosing.set(true);
+            self.chosen.update(|c| {
+                if !c.remove(path) {
+                    c.insert(path.into());
+                }
+            });
+            self.anchor(path)
+        })
+    }
+    /// Where the next range starts.
+    pub fn anchor(self, path: &Path) {
+        self.start.set(Some(path.into()))
+    }
+    /// Chooses the books from the anchor to this one, as Explorer does:
+    /// in place of those chosen before, or beside them (`add`). With no
+    /// anchor on the shelf the range starts at `from`.
+    pub fn choose_to(self, from: &Path, to: &Path, shown: &[Item], add: bool) {
+        let place = |p: &Path| shown.iter().position(|i| i.path == p);
+        let anchor = self.start.get_untracked().filter(|a| place(a).is_some());
+        let anchor = anchor.unwrap_or_else(|| from.into());
+        let (Some(start), Some(end)) = (place(&anchor), place(to)) else { return };
+        let range = &shown[start.min(end)..=start.max(end)];
+        batch(|| {
+            self.choosing.set(true);
+            self.chosen.update(|c| {
+                if !add {
+                    c.clear()
+                }
+                c.extend(range.iter().map(|i| i.path.clone()))
+            });
+            self.anchor(&anchor)
+        })
+    }
+    pub fn choose_all(self) {
+        let shown = untracked(|| self.shown());
+        batch(|| {
+            self.choosing.set(true);
+            self.chosen.update(|c| c.extend(shown.iter().map(|i| i.path.clone())))
+        })
+    }
+    /// The chosen books among those it shows now: what is counted is what is
+    /// seen, and nothing else is deleted.
+    pub fn chosen_shown(self) -> Vec<Item> {
+        let shown = self.shown();
+        self.chosen.with(|c| shown.iter().filter(|i| c.contains(&i.path)).cloned().collect())
+    }
+    pub fn delete_chosen(self) {
+        self.state.delete(untracked(|| self.chosen_shown()))
+    }
+    /// Lets go of books that were deleted; with `all` of those asked for
+    /// gone, choosing is done.
+    pub fn forget(self, gone: &HashSet<PathBuf>, all: bool) {
+        // Deleting a book that was not chosen leaves the choice alone.
+        if self.chosen.with_untracked(|c| gone.iter().any(|p| c.contains(p))) {
+            self.chosen.update(|c| c.retain(|p| !gone.contains(p)));
+            if all {
+                self.choose(false)
+            }
+        }
+    }
+}

@@ -1,0 +1,587 @@
+//! A shelf: the registered folders, and their books as covers.
+use crate::data::library::{self, Item};
+use crate::data::store::Sort;
+use crate::state::Place;
+use crate::tab::Shelf;
+use crate::ui::{self, Command, Cover, Glyph, Tool, size};
+use nsh_core::element::{ScrollEvent, ViewableItems};
+use nsh_core::prelude::*;
+use nsh_core::{AuxClickButton, AuxClickEvent, KeyEvent};
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::time::Duration;
+
+pub fn shelf(h: Shelf) -> View {
+    let s = h.state;
+    /// Narrower, the covers need all of it.
+    const ROOM: f32 = 560.;
+    let wide = signal(false);
+    view()
+        .absolute()
+        .inset_0()
+        .style_when(move || !h.showing(), |s| s.hidden())
+        .flex_row()
+        .child(sidebar(h))
+        .child(
+            view()
+                .flex_1()
+                .min_w_0()
+                .on_layout(move |b: &Bounds<Points>| {
+                    let w = f32::from(b.size.width);
+                    if w > 0. {
+                        wide.set(w >= ROOM)
+                    }
+                })
+                .child(when(h.choosing, move || chooser(h)).otherwise(move || toolbar(h)))
+                .child(
+                    view().flex_1().min_h_0().flex_row().child(books(h)).child(when(
+                        move || wide.get() && s.settings.with(|s| s.details),
+                        move || crate::details::details(h),
+                    )),
+                ),
+        )
+}
+
+fn sidebar(h: Shelf) -> View {
+    let s = h.state;
+    let row = move |place: Place| {
+        let (name, glyph): (SharedString, _) = match &place {
+            Place::All => ("すべて".into(), Glyph::Shelf),
+            Place::Favorites => ("お気に入り".into(), Glyph::Star),
+            Place::Folder(f) => (library::name(f).into(), Glyph::Folder),
+        };
+        let at = stored(place);
+        let beside = move || s.open_shelf(at.with(|p| p.clone()));
+        let missing = move || {
+            at.with(|p| matches!(p, Place::Folder(f) if s.missing.with(|m| m.contains(f))))
+        };
+        let row = ui::nav_row(
+            glyph,
+            move || name.clone(),
+            move || -> SharedString {
+                if missing() {
+                    return "未接続".into();
+                }
+                at.with(|p| s.items.with(|items| items.iter().filter(|i| s.is_in(i, p)).count()))
+                    .to_string()
+                    .into()
+            },
+            move || at.with(|p| h.place.with(|q| p == q)),
+            move || h.place.set(at.with(|p| p.clone())),
+        )
+        .on_mouse_up(move |e: &MouseEvent| {
+            if e.button == Some(MouseButton::Middle) {
+                beside()
+            }
+        });
+        let mut commands = vec![Command::new("新しい本棚タブで開く", beside)];
+        let Some(folder) = at.with(|p| match p {
+            Place::Folder(f) => Some(f.clone()),
+            _ => None,
+        }) else {
+            return ui::with_menu(row, commands);
+        };
+        let shown = folder.clone();
+        let path: SharedString = folder.to_string_lossy().into_owned().into();
+        commands.extend([
+            Command::new("エクスプローラーで開く", move || drop(reveal_path(shown.clone()))),
+            Command::new("登録を解除", move || s.remove_folder(&folder)).apart(),
+        ]);
+        ui::with_menu(row.tooltip(ui::tip(move || path.clone())), commands)
+    };
+    view()
+        .w(px(size::SIDEBAR))
+        .flex_none()
+        .border_r_1()
+        .border_color(|| nsh_base::theme().border)
+        .child(
+            scroll().flex_1().child(
+                view().p_2().gap_0p5().child(row(Place::All)).child(row(Place::Favorites)).child(each(
+                    move || s.settings.with(|s| s.folders.clone()),
+                    |f: &PathBuf| f.clone(),
+                    move |f, _| row(Place::Folder(f.get_untracked())),
+                )),
+            ),
+        )
+        .child(
+            view().p_2().child(ui::text_button(
+                "フォルダを登録",
+                Some(Glyph::FolderPlus),
+                false,
+                move || s.ask_folders(),
+            )),
+        )
+}
+
+/// In the toolbar's place while books are chosen.
+fn chooser(h: Shelf) -> View {
+    let s = h.state;
+    let count = computed(move || h.chosen_shown().len());
+    ui::bar()
+        .child(
+            ui::body(move || match count.get() {
+                0 => "本を選んでください".into(),
+                n => SharedString::from(format!("{n}冊を選択中")),
+            })
+            .accessibility_live_region(|| nsh_core::LiveRegion::Polite),
+        )
+        .child(view().flex_1())
+        .child(ui::text_button("すべて選択", None, false, move || h.choose_all()))
+        .child(when(move || count.get() > 0, move || {
+            let mark = move |on: bool| {
+                let books = untracked(|| h.chosen_shown());
+                s.mark(books.iter().map(|b| b.path.as_path()), on)
+            };
+            let all = computed(move || {
+                h.chosen_shown().iter().all(|b| s.is_favorite(&b.path))
+            });
+            dynamic(move || {
+                let all = all.get();
+                let glyph = if all { Glyph::Starred } else { Glyph::Star };
+                ui::text_button(ui::favorite_label(all), Some(glyph), false, move || mark(!all))
+            })
+        }))
+        .child(ui::danger_button("削除", move || count.get() > 0, move || h.delete_chosen()))
+        .child(ui::text_button("完了", None, false, move || h.choose(false)))
+}
+
+fn toolbar(h: Shelf) -> View {
+    let s = h.state;
+    ui::bar()
+        .child(ui::search("タイトルで検索", &h.search, h.query, move || {
+            h.to_covers.update(|n| *n += 1)
+        }))
+        .child(view().flex_1())
+        .child(ui::segmented(
+            "並べ替え",
+            &[(Sort::Name, "名前"), (Sort::Updated, "更新日"), (Sort::Read, "最近読んだ")],
+            move || h.sort.get(),
+            move |sort| h.sort_by(sort),
+        ))
+        .child(ui::text_button("選択", None, false, move || h.choose(true)))
+        .child(ui::tool(
+            Tool {
+                selected: Some(Rc::new(move || s.settings.with(|s| s.details))),
+                ..Tool::new("詳細", "I", Glyph::Panel)
+            },
+            move || s.set(|s| s.details = !s.details),
+        ))
+        .child(when(s.scanning, || {
+            view()
+                .size(px(size::CONTROL))
+                .items_center()
+                .justify_center()
+                .role(AccessibilityRole::Progressbar)
+                .label("フォルダを調べています")
+                .child(ui::spinning(|| true))
+        })
+        .otherwise(move || ui::tool(Tool::new("再読み込み", "F5", Glyph::Refresh), move || s.rescan())))
+}
+
+fn books(h: Shelf) -> View {
+    let s = h.state;
+    let shown = computed(move || h.shown());
+    let count = move || shown.with(|b| b.len());
+    let room = signal(0f32);
+    // As many columns as fit at the narrowest cover, sharing what is left.
+    let columns = computed(move || {
+        let room = room.get() - 2. * size::INSET;
+        (((room + size::CELL_GAP) / (size::COVER + size::CELL_GAP)) as u32).max(1)
+    });
+    let width = computed(move || {
+        let n = columns.get() as f32;
+        let room = room.get() - 2. * size::INSET;
+        ((room - (n - 1.) * size::CELL_GAP) / n).floor().max(1.)
+    });
+    let visible = signal((0usize, 0usize));
+    // How far the list is scrolled, and its height.
+    let (offset, height) = (signal(0f32), signal(0f32));
+    effect(move || {
+        if !h.showing() {
+            return;
+        }
+        let (from, to) = visible.get();
+        let books = shown.get();
+        let n = columns.get() as usize;
+        let from = from.saturating_sub(n).min(books.len());
+        s.in_view(&books[from..(to + 1 + 2 * n).max(5 * n).clamp(from, books.len())])
+    });
+    // The book the keys act on, and the one to give the focus.
+    let current = signal(0usize);
+    let focus_to = signal_with(None::<usize>, SignalEquals::Never);
+    let handle = element_ref();
+    let within = signal(false);
+    // Whether the covers had the focus until a moment ago, or are about to.
+    let keeps = signal(false);
+    const MOMENT: Duration = Duration::from_millis(60);
+    handle.on_focus_in(move || {
+        within.set(true);
+        keeps.set(true)
+    });
+    handle.on_focus_out(move || {
+        within.set(false);
+        drop(set_timeout(MOMENT, move || keeps.set(within.get_untracked())))
+    });
+    effect(move || {
+        let at = current.get();
+        h.focused.set(shown.with(|b| b.get(at.min(b.len().saturating_sub(1))).cloned()))
+    });
+    // Another list starts at its top.
+    effect(move || {
+        h.place.get();
+        h.query.get();
+        h.sort.get();
+        untracked(|| {
+            current.set(0);
+            if shown.with(|b| !b.is_empty()) {
+                handle.scroll_to_index(0, percentage(0.), px(size::INSET), false);
+                offset.set(0.)
+            }
+        })
+    });
+    // Scrolls no more than it takes to have the whole cover in view, and not
+    // at all when it is.
+    let reveal = move |to: usize| {
+        let row = (to / columns.get_untracked() as usize) as f32;
+        let tall = width.get_untracked() * size::COVER_RATIO + size::COVER_GAP + size::CELL_TEXT;
+        let (top, tail) = (row * (tall + size::CELL_GAP), 2. * size::INSET + tall);
+        let (from, high) = (offset.get_untracked(), height.get_untracked());
+        // Layout rounds to whole pixels.
+        const SLACK: f32 = 1.;
+        if top + SLACK < from {
+            handle.scroll_to_index(to as u32, percentage(0.), px(size::INSET), false);
+            offset.set(top)
+        } else if high > 0. && top + tail > from + high + SLACK {
+            handle.scroll_to_index(to as u32, percentage(1.), px(-size::INSET), false);
+            offset.set(top + tail - high)
+        }
+    };
+    let enter = move || {
+        let last = shown.with_untracked(|b| b.len()).saturating_sub(1);
+        let to = current.get_untracked().min(last);
+        reveal(to);
+        keeps.set(true);
+        focus_to.set(Some(to))
+    };
+    // Laid out anew at another width, or with books gone from among them,
+    // they get back the focus they had.
+    let many = computed(move || shown.with(|b| b.len()));
+    effect(move || {
+        columns.get();
+        many.get();
+        if keeps.get_untracked() {
+            drop(set_timeout(MOMENT, move || {
+                if untracked(|| h.showing()) {
+                    enter()
+                }
+            }))
+        }
+    });
+    // The keys work as soon as the shelf shows, and from the search.
+    effect(move || {
+        h.to_covers.get();
+        if h.showing() {
+            untracked(enter)
+        }
+    });
+    let go = move |key: &str, ctrl: bool, shift: bool| {
+        // The first arrow comes back to the book there was.
+        if !within.get_untracked() {
+            return enter();
+        }
+        let (at, n) = (current.get_untracked(), columns.get_untracked() as usize);
+        let last = shown.with_untracked(|b| b.len()).saturating_sub(1);
+        let to = match key {
+            "ArrowLeft" => at.saturating_sub(1),
+            "ArrowRight" => (at + 1).min(last),
+            "ArrowUp" => at.checked_sub(n).unwrap_or(at),
+            "ArrowDown" => if at + n <= last { at + n } else { at },
+            "Home" => 0,
+            "End" => last,
+            "PageUp" | "PageDown" => {
+                let (from, until) = visible.get_untracked();
+                let page = ((until + 1).saturating_sub(from) / n).saturating_sub(1).max(1) * n;
+                if key == "PageUp" {
+                    at.checked_sub(page).unwrap_or(at % n)
+                } else {
+                    (at + page).min(last)
+                }
+            }
+            _ => return,
+        };
+        let books = shown.get_untracked();
+        let (Some(from), Some(book)) = (books.get(at), books.get(to)) else { return };
+        batch(|| {
+            // As in Explorer: Shift chooses up to there, Ctrl only moves.
+            if shift {
+                h.choose_to(&from.path, &book.path, &books, ctrl)
+            } else if !ctrl {
+                h.anchor(&book.path)
+            }
+            current.set(to);
+            focus_to.set(Some(to))
+        });
+        reveal(to)
+    };
+    effect(move || {
+        if !h.showing() {
+            return;
+        }
+        for (key, name) in [
+            ("left", "ArrowLeft"),
+            ("right", "ArrowRight"),
+            ("up", "ArrowUp"),
+            ("down", "ArrowDown"),
+            ("home", "Home"),
+            ("end", "End"),
+            ("pageup", "PageUp"),
+            ("pagedown", "PageDown"),
+        ] {
+            for (held, ctrl, shift) in [
+                ("", false, false),
+                ("shift+", false, true),
+                ("ctrl+", true, false),
+                ("ctrl+shift+", true, true),
+            ] {
+                let options = KeyOptions { repeat: true, ..Default::default() };
+                on_key_with(&format!("{held}{key}"), options, move |_| go(name, ctrl, shift))
+            }
+        }
+        for key in ["ctrl+space", "ctrl+enter"] {
+            on_key(key, move |_| {
+                let at = current.get_untracked();
+                if within.get_untracked()
+                    && let Some(item) = shown.with_untracked(|b| b.get(at).cloned())
+                {
+                    h.toggle(&item.path)
+                }
+            })
+        }
+    });
+    let grid = move || {
+        // Made anew, it is at its top.
+        offset.set(0.);
+        list(count, move |at| cell(h, shown, width, at, current, focus_to))
+            .columns(columns.get())
+            .keys(move || shown.with(|b| b.iter().map(|i| i.path.clone()).collect::<Vec<_>>()))
+            .estimated_item_size(px(size::COVER * size::COVER_RATIO + size::CELL_TEXT + size::COVER_GAP))
+            .content_padding(px(size::INSET))
+            .column_gap(px(size::CELL_GAP))
+            .row_gap(px(size::CELL_GAP))
+            .on_viewable_items_change(move |v: &ViewableItems| {
+                if let Some(range) = v.viewable {
+                    visible.set(range)
+                }
+            })
+            .on_scroll(move |e: &ScrollEvent| offset.set(e.offset.y.0.max(0.)))
+            .label("本の一覧")
+            .test_id("shelf")
+            .element_ref(&handle)
+            .flex_1()
+    };
+    view()
+        .flex_1()
+        .min_w_0()
+        .min_h_0()
+        .on_layout(move |b: &Bounds<Points>| {
+            let w = f32::from(b.size.width);
+            if w > 0. {
+                height.set(b.size.height.0);
+                room.set(w)
+            }
+        })
+        .child(when(move || count() > 0, move || dynamic(grid)).otherwise(move || nothing(h)))
+}
+/// Why the shelf is empty, and what to do about it.
+fn nothing(h: Shelf) -> impl IntoElement {
+    let s = h.state;
+    dynamic(move || {
+        if s.settings.with(|s| s.folders.is_empty()) {
+            ui::empty(
+                Glyph::Shelf,
+                "漫画のフォルダを登録してください",
+                "登録したフォルダの中にある ZIP・RAR・7z のアーカイブと、画像の入ったフォルダが並びます。ここにフォルダをドロップしても登録できます。",
+                vec![
+                    ui::text_button("フォルダを登録", Some(Glyph::FolderPlus), true, move || s.ask_folders())
+                        .into_element(),
+                    ui::text_button("ファイルを開く", None, false, move || s.ask_books()).into_element(),
+                ],
+            )
+        } else if s.scanning.get() {
+            view()
+                .flex_1()
+                .items_center()
+                .justify_center()
+                .child(ui::spinner("フォルダを調べています…"))
+        } else if !h.query.with(|q| q.trim().is_empty()) {
+            ui::empty(
+                Glyph::Search,
+                "見つかりません",
+                move || SharedString::from(format!("「{}」を含む本はありません。", h.query.get().trim())),
+                vec![
+                    ui::text_button("検索を消す", None, false, move || h.query.set(String::new()))
+                        .into_element(),
+                ],
+            )
+        } else if h.place.with(|p| *p == Place::Favorites) {
+            ui::empty(
+                Glyph::Star,
+                "お気に入りはまだありません",
+                "表紙にマウスを重ねて星を押すと、ここに並びます。",
+                vec![],
+            )
+        } else {
+            ui::empty(
+                Glyph::Folder,
+                "本がありません",
+                "このフォルダには、対応するアーカイブも画像の入ったフォルダもありません。",
+                vec![],
+            )
+        }
+    })
+}
+
+/// A cell of the grid. The list uses it again for other books, so all it
+/// shows and does is read from where it is now.
+fn cell(
+    h: Shelf,
+    shown: Memo<Rc<Vec<Item>>>,
+    width: Memo<f32>,
+    at: Position,
+    current: Signal<usize>,
+    focus_to: Signal<Option<usize>>,
+) -> impl IntoElement {
+    let s = h.state;
+    let item = computed(move || shown.with(|b| b.get(at.index()).cloned()));
+    let file = computed(move || item.with(|i| i.as_ref().map(|i| s.cover_file(i))));
+    let made = computed(move || {
+        file.with(|f| f.as_ref().and_then(|f| s.covers.with(|c| c.get(f).copied())))
+    });
+    let handle = element_ref();
+    handle.on_focus_in(move || {
+        focus_to.set(None);
+        current.set(at.index())
+    });
+    effect(move || {
+        if focus_to.get() == Some(at.index()) {
+            // `reveal` scrolls: the focus would again, for a margin of its own.
+            handle.focus_in_place()
+        }
+    });
+    let open = move |behind: bool| {
+        if let Some(item) = item.get_untracked() {
+            s.open(&item.path, behind)
+        }
+    };
+    // A command on a chosen book is one on all that are chosen.
+    let delete = move || {
+        let Some(item) = item.get_untracked() else { return };
+        if h.chosen.with_untracked(|c| c.contains(&item.path)) {
+            h.delete_chosen()
+        } else {
+            s.delete(vec![item])
+        }
+    };
+    let flip_favorite = move || {
+        if let Some(item) = item.get_untracked() {
+            s.flip_favorite(&item.path)
+        }
+    };
+    let cover = ui::cover(
+        Cover {
+            title: Rc::new(move || {
+                item.with(|i| i.as_ref().map(|i| i.name.clone().into()).unwrap_or_default())
+            }),
+            picture: Rc::new(move || {
+                (made.get() == Some(true))
+                    .then(|| file.with(|f| f.as_ref().map(|f| f.to_string_lossy().into_owned())))
+                    .flatten()
+            }),
+            failed: Rc::new(move || made.get() == Some(false)),
+            chosen: Rc::new(move || {
+                h.choosing.get().then(|| {
+                    item.with(|i| i.as_ref().is_some_and(|i| h.chosen.with(|c| c.contains(&i.path))))
+                })
+            }),
+            favorite: Rc::new(move || {
+                item.with(|i| i.as_ref().is_some_and(|i| s.is_favorite(&i.path)))
+            }),
+            flip_favorite: Rc::new(flip_favorite),
+            width,
+            stop: Rc::new(move || {
+                current.get().min(shown.with(|b| b.len()).saturating_sub(1)) == at.index()
+            }),
+        },
+        &handle,
+    )
+    .on_press(move |e: &PressEvent| {
+        let Some(path) = item.get_untracked().map(|i| i.path) else { return };
+        // Ctrl+Space and Ctrl+Enter are keys of their own: they choose.
+        if e.clicks == 0 && (e.modifiers.ctrl || e.modifiers.shift) {
+            return;
+        }
+        if e.modifiers.shift {
+            let books = shown.get_untracked();
+            let at = books.get(current.get_untracked()).map_or(&path, |i| &i.path);
+            h.choose_to(at, &path, &books, e.modifiers.ctrl)
+        } else if h.choosing.get_untracked() || e.modifiers.ctrl {
+            h.toggle(&path)
+        } else if e.clicks != 1 {
+            // A double click, or no pointer at all: Enter, a screen reader.
+            open(false)
+        } else {
+            h.anchor(&path)
+        }
+        current.set(at.index());
+        if e.clicks > 0 {
+            focus_to.set(Some(at.index()))
+        }
+    })
+    .on_key_down(move |e: &KeyEvent| {
+        // With books chosen the key is theirs, wherever the focus is.
+        if e.key == "Delete" && !h.choosing.get_untracked() {
+            delete()
+        }
+        if e.key.eq_ignore_ascii_case("b") {
+            flip_favorite()
+        }
+    })
+    .on_aux_click(move |e: &AuxClickEvent| {
+        if e.button == AuxClickButton::Middle {
+            open(true)
+        }
+    });
+    let path = move || item.get_untracked().map(|i| i.path);
+    ui::with_menu(
+        cover,
+        vec![
+            Command::new("開く", move || open(false)),
+            Command::new("別のタブで開いておく", move || open(true)),
+            Command::new("標準のアプリで開く", move || {
+                if let Some(path) = path() {
+                    s.open_outside(path)
+                }
+            }),
+            Command::new("エクスプローラーで表示", move || {
+                if let Some(path) = path() {
+                    drop(reveal_path(path))
+                }
+            }),
+            Command::named(
+                move || {
+                    let on = item.with(|i| i.as_ref().is_some_and(|i| s.is_favorite(&i.path)));
+                    ui::favorite_label(on).into()
+                },
+                flip_favorite,
+            )
+            .apart(),
+            Command::new("選択", move || {
+                if let Some(path) = path() {
+                    h.toggle(&path)
+                }
+            })
+            .apart(),
+            Command::new("削除…", delete),
+        ],
+    )
+}

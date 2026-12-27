@@ -1,0 +1,129 @@
+//! What is known of the book the shelf's keys act on, beside the covers.
+use crate::data::archive::{self, Facts};
+use crate::data::clock;
+use crate::tab::Shelf;
+use crate::ui::{self, Glyph, Tool};
+use nsh_core::prelude::*;
+use std::rc::Rc;
+use std::time::Duration;
+
+pub fn details(h: Shelf) -> View {
+    let s = h.state;
+    // Read from the file itself, a moment after the focus rests on it.
+    let facts = signal(None::<Result<Facts, String>>);
+    let turn = signal(0u64);
+    effect(move || {
+        let item = h.focused.get();
+        untracked(|| {
+            turn.update(|t| *t += 1);
+            facts.set(None)
+        });
+        let (mine, Some(item)) = (turn.get_untracked(), item) else { return };
+        spawn(async move {
+            timer(Duration::from_millis(120)).await;
+            if turn.get_untracked() != mine {
+                return;
+            }
+            let found = blocking(move || archive::facts(&item.path)).await;
+            if turn.get_untracked() == mine {
+                facts.set(found.ok())
+            }
+        });
+    });
+    let read = computed(move || {
+        h.focused.with(|i| i.as_ref().and_then(|i| s.reading.with(|r| r.get(&i.path).map(|r| r.read))))
+    });
+    // What waits for the file says so quietly.
+    let known = move |show: fn(&Facts) -> String| -> SharedString {
+        facts.with(|f| match f {
+            None => "…".into(),
+            Some(Ok(f)) => show(f).into(),
+            Some(Err(_)) => "読み取れません".into(),
+        })
+    };
+    let path = move || h.focused.with_untracked(|i| i.as_ref().map(|i| i.path.clone()));
+    let picture = move || {
+        let file = h.focused.with(|i| i.as_ref().map(|i| s.cover_file(i)))?;
+        (s.covers.with(|c| c.get(&file).copied()) == Some(true))
+            .then(|| file.to_string_lossy().into_owned())
+    };
+    let favorite = move || h.focused.with(|i| i.as_ref().is_some_and(|i| s.is_favorite(&i.path)));
+    let title = move || -> SharedString {
+        h.focused.with(|i| i.as_ref().map(|i| i.name.clone().into()).unwrap_or_default())
+    };
+    ui::side_panel("詳細").child(
+        when(
+            move || h.focused.with(|i| i.is_some()),
+            move || {
+                view()
+                    .gap_3()
+                    .child(ui::preview(picture))
+                    .child(ui::heading(title))
+                    .child(
+                        view()
+                            .flex_row()
+                            .items_center()
+                            .gap_2()
+                            .child(ui::text_button("開く", None, true, move || {
+                                if let Some(path) = path() {
+                                    s.open(&path, false)
+                                }
+                            }))
+                            .child(ui::tool(
+                                Tool {
+                                    label: Rc::new(move || ui::favorite_label(favorite()).into()),
+                                    glyph: Rc::new(move || {
+                                        if favorite() { Glyph::Starred } else { Glyph::Star }
+                                    }),
+                                    selected: Some(Rc::new(favorite)),
+                                    ..Tool::new("", "B", Glyph::Star)
+                                },
+                                move || {
+                                    if let Some(path) = path() {
+                                        s.flip_favorite(&path)
+                                    }
+                                },
+                            ))
+                            .child(ui::tool(
+                                Tool::new("エクスプローラーで表示", "", Glyph::Folder),
+                                move || {
+                                    if let Some(path) = path() {
+                                        drop(reveal_path(path))
+                                    }
+                                },
+                            )),
+                    )
+                    .child(ui::fact("ページ数", move || known(|f| format!("{}ページ", f.pages))))
+                    .child(ui::fact("種類", move || known(|f| f.kind.into())))
+                    .child(ui::fact("サイズ", move || {
+                        // An archive that cannot be read still has its size.
+                        let own = h.focused.with(|i| i.as_ref().map_or(0, |i| i.size));
+                        if own > 0 && facts.with(|f| matches!(f, Some(Err(_)))) {
+                            return clock::bytes(own).into();
+                        }
+                        known(|f| clock::bytes(f.bytes))
+                    }))
+                    .child(ui::fact("更新日時", move || {
+                        let at = h.focused.with(|i| i.as_ref().map_or(0, |i| i.modified));
+                        clock::local(at).unwrap_or_default().into()
+                    }))
+                    .child(ui::fact("最後に読んだ日時", move || {
+                        let at = read.get().unwrap_or(0);
+                        match clock::local(at) {
+                            Some(at_text) if at > 0 => at_text.into(),
+                            _ => "まだ読んでいません".into(),
+                        }
+                    }))
+                    .child(ui::fact("場所", move || {
+                        h.focused.with(|i| {
+                            i.as_ref()
+                                .and_then(|i| i.path.parent())
+                                .map(|p| p.to_string_lossy().into_owned().into())
+                                .unwrap_or_default()
+                        })
+                    }))
+            },
+        )
+        .otherwise(|| ui::caption("本を選ぶと、ここに詳細が出ます。")),
+    )
+}

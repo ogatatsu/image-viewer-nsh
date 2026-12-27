@@ -1,0 +1,18 @@
+{
+  "cssVars": {
+    "light": {
+      "selected": "oklch(0.88 0.045 255)",
+      "mark": "oklch(0.55 0.19 255)",
+      "on-mark": "oklch(1 0 0)",
+      "stage": "oklch(0.93 0 0)",
+      "favorite": "oklch(0.68 0.16 65)"
+    },
+    "dark": {
+      "selected": "oklch(0.36 0.06 255)",
+      "mark": "oklch(0.62 0.19 255)",
+      "on-mark": "oklch(1 0 0)",
+      "stage": "oklch(0.12 0 0)",
+      "favorite": "oklch(0.82 0.16 82)"
+    }
+  }
+}

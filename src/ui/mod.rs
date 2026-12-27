@@ -1,0 +1,862 @@
+//! The app's styled controls over `nsh/base`. Screens compose these and
+//! never set colors, radii or fonts themselves.
+use nsh_base::{
+    ButtonElement, ContextMenuElement, SliderValue, button, context_menu, menu_item, menu_separator, radio, radio_group, slider, theme,
+};
+use nsh_core::element::{AdaptiveColor, ImageSrc, StyleRefinement};
+use nsh_core::geometry::Axis;
+use nsh_core::prelude::*;
+use std::rc::Rc;
+
+/// The one size scale (DESIGN.md).
+pub mod size {
+    pub const RADIUS: f32 = 6.;
+    /// Inside a control or popup padded by 2 to 4 points.
+    pub const RADIUS_INSET: f32 = 4.;
+    pub const CONTROL: f32 = 28.;
+    pub const TEXT: f32 = 13.;
+    pub const SMALL: f32 = 12.;
+    pub const TITLE: f32 = 15.;
+    pub const LINE: f32 = 18.;
+    pub const ICON: f32 = 16.;
+    pub const EMPTY_ICON: f32 = 40.;
+    /// The strip of tabs, and the reader's bar.
+    pub const BAR: f32 = 40.;
+    pub const SIDEBAR: f32 = 208.;
+    pub const SEARCH: f32 = 240.;
+    pub const TAB: f32 = 200.;
+    pub const TAB_MIN: f32 = 56.;
+    pub const INSET: f32 = 12.;
+    pub const RING: f32 = 2.;
+    pub const MENU: f32 = 180.;
+    pub const PANEL: f32 = 248.;
+    pub const PREVIEW: f32 = 260.;
+    pub const TOOLTIP: f32 = 280.;
+    /// The narrowest cover, and a cover's height over its width.
+    pub const COVER: f32 = 148.;
+    pub const COVER_RATIO: f32 = 1.42;
+    pub const CELL_GAP: f32 = 16.;
+    /// The mark of a chosen cover, and the line around it.
+    pub const CHOICE: f32 = 24.;
+    pub const MARK: f32 = 2.;
+    /// Between a cover and its title.
+    pub const COVER_GAP: f32 = 6.;
+    /// Under a cover: its title's two lines.
+    pub const CELL_TEXT: f32 = 2. * LINE;
+}
+use size::*;
+
+pub const FAST: f32 = 120.;
+pub const MEDIUM: f32 = 180.;
+const PRESS: f32 = 0.97;
+
+/// A motion's length, or none under reduced motion.
+pub fn motion(ms: f32) -> impl Fn() -> f32 + Copy + 'static {
+    move || if reduce_motion() { 0. } else { ms }
+}
+fn role(name: &str, otherwise: fn() -> AdaptiveColor) -> AdaptiveColor {
+    theme().color(name).unwrap_or_else(otherwise)
+}
+pub fn selected_bg() -> AdaptiveColor {
+    role("selected", || theme().primary.opacity(0.2))
+}
+/// How far a book was read, on its cover: readable on white paper and black.
+fn mark_bg() -> AdaptiveColor {
+    role("mark", || theme().primary)
+}
+/// Ink on `read`.
+fn on_mark() -> AdaptiveColor {
+    role("on-mark", || theme().primary_foreground)
+}
+/// The star of a favorite.
+fn favorite_ink() -> AdaptiveColor {
+    role("favorite", || theme().primary)
+}
+/// The surface around the pages.
+pub fn stage_bg() -> AdaptiveColor {
+    role("stage", || theme().muted)
+}
+fn pressed_bg() -> AdaptiveColor {
+    theme().foreground.opacity(0.14)
+}
+fn clear() -> AdaptiveColor {
+    theme().muted.opacity(0.)
+}
+fn ring(s: StyleRefinement) -> StyleRefinement {
+    s.outline(px(RING))
+        .outline_offset(px(-1.))
+        .outline_color(|| theme().ring)
+}
+fn surface<S: Styled>(s: S) -> S {
+    s.rounded(px(RADIUS))
+        .border_1()
+        .border_color(|| theme().border)
+        .bg(|| theme().popover)
+        .shadow_lg()
+}
+
+// Icons and text.
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Glyph {
+    Alert,
+    Book,
+    Check,
+    Close,
+    Cover,
+    Exit,
+    Folder,
+    FolderPlus,
+    Full,
+    Open,
+    Panel,
+    Plus,
+    Refresh,
+    Search,
+    Shelf,
+    Star,
+    /// The star of something marked.
+    Starred,
+    Trash,
+}
+pub fn icon_of(g: Glyph, size: f32, tint: impl Fn() -> AdaptiveColor + 'static) -> Svg {
+    // Lucide.
+    let d = match g {
+        Glyph::Alert => "m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3M12 9v4M12 17h.01",
+        Glyph::Book => "M12 7v14M3 18a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h5a4 4 0 0 1 4 4 4 4 0 0 1 4-4h5a1 1 0 0 1 1 1v13a1 1 0 0 1-1 1h-6a3 3 0 0 0-3 3 3 3 0 0 0-3-3z",
+        Glyph::Check => "M20 6 9 17l-5-5",
+        Glyph::Close => "M18 6 6 18M6 6l12 12",
+        Glyph::Cover => "M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H19a1 1 0 0 1 1 1v18a1 1 0 0 1-1 1H6.5a1 1 0 0 1 0-5H20",
+        Glyph::Exit => "M8 3v3a2 2 0 0 1-2 2H3M21 8h-3a2 2 0 0 1-2-2V3M3 16h3a2 2 0 0 1 2 2v3M16 21v-3a2 2 0 0 1 2-2h3",
+        Glyph::Folder => "M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z",
+        Glyph::FolderPlus => "M12 10v6M9 13h6M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z",
+        Glyph::Full => "M8 3H5a2 2 0 0 0-2 2v3M21 8V5a2 2 0 0 0-2-2h-3M3 16v3a2 2 0 0 0 2 2h3M16 21h3a2 2 0 0 0 2-2v-3",
+        Glyph::Open => "m6 14 1.5-2.9A2 2 0 0 1 9.24 10H20a2 2 0 0 1 1.94 2.5l-1.54 6a2 2 0 0 1-1.95 1.5H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H18a2 2 0 0 1 2 2v2",
+        Glyph::Plus => "M5 12h14M12 5v14",
+        Glyph::Panel => "M5 3h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2M15 3v18",
+        Glyph::Refresh => "M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8M21 3v5h-5M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16M8 16H3v5",
+        Glyph::Search => "m21 21-4.3-4.3M19 11a8 8 0 1 1-16 0 8 8 0 0 1 16 0",
+        Glyph::Trash => "M3 6h18M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2M10 11v6M14 11v6",
+        Glyph::Star | Glyph::Starred => "M12 2.5l2.94 5.95 6.56.96-4.75 4.63 1.12 6.54L12 17.49l-5.87 3.09 1.12-6.54L2.5 9.41l6.56-.96z",
+        Glyph::Shelf => "m16 6 4 14M12 6v14M8 8v12M4 4v16",
+    };
+    let fill = if g == Glyph::Starred { "currentColor" } else { "none" };
+    svg(ImageSrc::svg_markup(&format!(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24"><path d="{d}" fill="{fill}" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>"#
+    )))
+    .w(px(size))
+    .h(px(size))
+    .flex_none()
+    .text_color(tint)
+}
+pub fn icon(g: Glyph) -> Svg {
+    icon_of(g, ICON, || theme().foreground)
+}
+pub fn quiet_icon(g: Glyph) -> Svg {
+    icon_of(g, ICON, || theme().muted_foreground)
+}
+pub fn body(label: impl IntoReactive<SharedString>) -> Text {
+    text(label)
+        .text_size(px(TEXT))
+        .line_height(px(LINE))
+        .text_color(|| theme().foreground)
+}
+pub fn caption(label: impl IntoReactive<SharedString>) -> Text {
+    text(label)
+        .text_size(px(SMALL))
+        .line_height(px(LINE))
+        .text_color(|| theme().muted_foreground)
+}
+pub fn heading(label: impl IntoReactive<SharedString>) -> Text {
+    text(label)
+        .role(AccessibilityRole::Header)
+        .text_size(px(TITLE))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(|| theme().foreground)
+}
+pub fn tip(label: impl Fn() -> SharedString + 'static) -> impl nsh_core::element::IntoTooltip {
+    nsh_base::tooltip().child(
+        surface(view())
+            .max_w(px(TOOLTIP))
+            .px_2()
+            .py_1()
+            .child(caption(label).text_color(|| theme().popover_foreground)),
+    )
+}
+/// Something that takes a while, of unknown length.
+pub fn spinner(label: &'static str) -> impl IntoElement {
+    view()
+        .role(AccessibilityRole::Progressbar)
+        .label(label)
+        .items_center()
+        .gap_2()
+        .child(spinning(|| true))
+        .child(caption(label))
+}
+/// The refresh icon, turning while `on`.
+pub fn spinning(on: impl Fn() -> bool + 'static) -> impl IntoElement {
+    dynamic(move || {
+        let icon = quiet_icon(Glyph::Refresh);
+        if on() && !reduce_motion() { icon.animate_spin() } else { icon }
+    })
+}
+
+// Buttons.
+
+pub fn text_button(
+    label: &'static str,
+    glyph: Option<Glyph>,
+    primary: bool,
+    press: impl Fn() + 'static,
+) -> impl IntoElement {
+    let ink = move || if primary { theme().primary_foreground } else { theme().foreground };
+    button()
+        .h(px(CONTROL))
+        .px_3()
+        .gap_2()
+        .flex_row()
+        .items_center()
+        .justify_center()
+        .rounded(px(RADIUS))
+        .transition_all()
+        .duration(motion(FAST))
+        .ease_out()
+        .bg(move || if primary { theme().primary } else { theme().muted })
+        .hover(move |s| {
+            s.bg(move || {
+                if primary { theme().primary.opacity(0.88) } else { theme().foreground.opacity(0.1) }
+            })
+        })
+        .active(|s| s.scale(PRESS))
+        .focus_visible(ring)
+        .on_press(press)
+        .children(glyph.map(|g| icon_of(g, ICON, ink)))
+        .child(body(label).text_color(ink))
+}
+/// A button that takes something away, off while there is nothing to take.
+pub fn danger_button(
+    label: &'static str,
+    enabled: impl Fn() -> bool + 'static,
+    press: impl Fn() + 'static,
+) -> impl IntoElement {
+    let ink = || theme().destructive;
+    button()
+        .disabled(move || !enabled())
+        .h(px(CONTROL))
+        .px_3()
+        .gap_2()
+        .flex_row()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .rounded(px(RADIUS))
+        .transition_all()
+        .duration(motion(FAST))
+        .ease_out()
+        .bg(|| theme().destructive.opacity(0.1))
+        .hover(|s| s.bg(|| theme().destructive.opacity(0.18)))
+        .active(|s| s.scale(PRESS))
+        .disabled_style(|s| s.opacity(0.5))
+        .focus_visible(ring)
+        .on_press(press)
+        .child(icon_of(Glyph::Trash, ICON, ink))
+        .child(body(label).text_color(ink))
+}
+/// An icon button named `label`; its tip adds the `keys` that do the same.
+pub struct Tool {
+    pub label: Rc<dyn Fn() -> SharedString>,
+    pub keys: &'static str,
+    pub glyph: Rc<dyn Fn() -> Glyph>,
+    /// A tool that stays on, and says so.
+    pub selected: Option<Rc<dyn Fn() -> bool>>,
+}
+impl Tool {
+    pub fn new(label: &'static str, keys: &'static str, glyph: Glyph) -> Self {
+        Self {
+            label: Rc::new(move || label.into()),
+            keys,
+            glyph: Rc::new(move || glyph),
+            selected: None,
+        }
+    }
+}
+pub fn tool(t: Tool, press: impl Fn() + 'static) -> ButtonElement {
+    let Tool { label, keys, glyph, selected } = t;
+    let named = label.clone();
+    let on = Rc::new(move || selected.as_ref().is_some_and(|s| s()));
+    let (on1, on2) = (on.clone(), on.clone());
+    button()
+        .selected(move || on())
+        .accessibility_label(move || named())
+        .tooltip(tip(move || {
+            if keys.is_empty() { label() } else { format!("{}（{keys}）", label()).into() }
+        }))
+        .size(px(CONTROL))
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .rounded(px(RADIUS))
+        .transition_all()
+        .duration(motion(FAST))
+        .ease_out()
+        .bg(move || if on1() { selected_bg() } else { clear() })
+        .hover(move |s| {
+            let on = on2.clone();
+            s.bg(move || if on() { selected_bg() } else { theme().foreground.opacity(0.08) })
+        })
+        .active(|s| s.scale(PRESS))
+        .focus_visible(ring)
+        .on_press(press)
+        .child(dynamic(move || icon(glyph())))
+}
+
+/// A small exclusive choice, drawn as one silhouette with the chosen option
+/// raised.
+pub fn segmented<T: Copy + PartialEq + 'static>(
+    label: &'static str,
+    options: &'static [(T, &'static str)],
+    value: impl Fn() -> T + Copy + 'static,
+    change: impl Fn(T) + Copy + 'static,
+) -> impl IntoElement {
+    radio_group()
+        .axis(Axis::Horizontal)
+        .accessibility_label(label)
+        .flex_row()
+        .flex_none()
+        .p(px(2.))
+        .rounded(px(RADIUS))
+        .bg(|| theme().muted)
+        .children(options.iter().map(move |&(option, name)| {
+            let on = move || value() == option;
+            radio()
+                .checked(on)
+                .on_change(move |_: &bool| change(option))
+                .h(px(CONTROL - 4.))
+                .px_2()
+                .justify_center()
+                .rounded(px(RADIUS_INSET))
+                .transition_all()
+                .duration(motion(FAST))
+                .ease_out()
+                .bg(move || if on() { theme().background } else { clear() })
+                .hover(move |s| {
+                    s.bg(move || theme().background.opacity(if on() { 1. } else { 0.5 }))
+                })
+                .active(|s| s.scale(PRESS))
+                .focus_visible(ring)
+                .child(caption(name).text_color(move || {
+                    if on() { theme().foreground } else { theme().muted_foreground }
+                }))
+        }))
+}
+
+/// A row of a list of places: an icon, a name and a trailing note.
+pub fn nav_row(
+    glyph: Glyph,
+    name: impl Fn() -> SharedString + 'static,
+    note: impl Fn() -> SharedString + 'static,
+    selected: impl Fn() -> bool + Copy + 'static,
+    press: impl Fn() + 'static,
+) -> ButtonElement {
+    let name = Rc::new(name);
+    let named = name.clone();
+    button()
+        .selected(selected)
+        .accessibility_label(move || named())
+        .w_full()
+        .h(px(CONTROL))
+        .px_2()
+        .gap_2()
+        .flex_row()
+        .items_center()
+        .rounded(px(RADIUS))
+        .transition_colors()
+        .duration(motion(FAST))
+        .ease_out()
+        .bg(move || if selected() { selected_bg() } else { clear() })
+        .hover(move |s| {
+            s.bg(move || if selected() { selected_bg() } else { theme().foreground.opacity(0.08) })
+        })
+        .active(|s| s.bg(pressed_bg))
+        .focus_visible(ring)
+        .on_press(press)
+        .child(quiet_icon(glyph))
+        .child(body(move || name()).flex_1().min_w_0().truncate())
+        .child(caption(note).flex_none())
+}
+
+/// The slider through a book, running the way it is read.
+pub fn page_slider(
+    value: impl Fn() -> f64 + 'static,
+    max: impl Fn() -> f64 + 'static,
+    rtl: impl Fn() -> bool + 'static,
+    change: impl Fn(f64) + 'static,
+) -> impl IntoElement {
+    view()
+        .flex_1()
+        .min_w(px(80.))
+        .direction(move || if rtl() { LayoutDirection::Rtl } else { LayoutDirection::Ltr })
+        .child(
+            slider()
+                .accessibility_label("ページ")
+                .value(move || Some(SliderValue::Single(value())))
+                .max(max)
+                .on_change(move |v: &SliderValue| {
+                    if let SliderValue::Single(v) = v {
+                        change(*v)
+                    }
+                })
+                .w_full()
+                .track_style(|s| s.h(px(CONTROL)).justify_center())
+                .indicator_style(|s| {
+                    s.h(px(4.)).rounded_full().bg(|| theme().foreground.opacity(0.18))
+                })
+                .range_style(|s| s.rounded_full().bg(|| theme().primary))
+                .thumb_style(|s| {
+                    s.size(px(14.))
+                        .rounded_full()
+                        .bg(|| theme().background)
+                        .border(px(2.))
+                        .border_color(|| theme().primary)
+                }),
+        )
+}
+
+/// A search field with its icon. `down` leaves it for what it found.
+pub fn search(
+    label: &'static str,
+    handle: &ElementRef,
+    value: Signal<String>,
+    down: impl Fn() + 'static,
+) -> impl IntoElement {
+    view()
+        .w(px(SEARCH))
+        .flex_shrink(1.)
+        .min_w(px(120.))
+        .child(
+            nsh_core::element::input()
+                .element_ref(handle)
+                .label(label)
+                .value(move || value.get())
+                .on_change(move |v: &str| value.set(v.to_owned()))
+                .on_key_down(move |e: &nsh_core::KeyEvent| {
+                    if e.key == "ArrowDown" {
+                        down()
+                    }
+                })
+                .placeholder(label)
+                .auto_correct(false)
+                .placeholder_color(|| color(theme().muted_foreground))
+                .w_full()
+                .h(px(CONTROL))
+                .pl(px(ICON + 14.))
+                .pr_2()
+                .text_size(px(TEXT))
+                .text_color(|| theme().foreground)
+                .bg(|| theme().background)
+                .rounded(px(RADIUS))
+                .border_1()
+                .border_color(|| theme().input)
+                .transition_colors()
+                .duration(motion(FAST))
+                .focus(|s| s.border_color(|| theme().ring)),
+        )
+        .child(
+            view()
+                .absolute()
+                .left(px(8.))
+                .top(px((CONTROL - ICON) / 2.))
+                .pointer_events(nsh_core::PointerEvents::None)
+                .child(quiet_icon(Glyph::Search)),
+        )
+}
+
+// Menus.
+
+pub struct Command {
+    pub label: Rc<dyn Fn() -> SharedString>,
+    /// Apart from the commands before it.
+    pub apart: bool,
+    pub run: Rc<dyn Fn()>,
+}
+impl Command {
+    pub fn new(label: &'static str, run: impl Fn() + 'static) -> Self {
+        Self::named(move || label.into(), run)
+    }
+    /// One whose name says what it does now.
+    pub fn named(label: impl Fn() -> SharedString + 'static, run: impl Fn() + 'static) -> Self {
+        Self { label: Rc::new(label), apart: false, run: Rc::new(run) }
+    }
+    pub fn apart(self) -> Self {
+        Self { apart: true, ..self }
+    }
+}
+/// `trigger` with its commands on a right click or the menu key.
+pub fn with_menu(trigger: impl IntoElement, commands: Vec<Command>) -> ContextMenuElement {
+    let mut menu = context_menu()
+        .popup_style(|s| surface(s).p_1().min_w(px(MENU)))
+        .trigger(trigger);
+    for c in commands {
+        if c.apart {
+            menu = menu.child(menu_separator().h(px(1.)).my_1().bg(|| theme().border));
+        }
+        let (run, label) = (c.run, c.label);
+        menu = menu.child(
+            menu_item()
+                .on_select(move || run())
+                .h(px(CONTROL))
+                .px_2()
+                .justify_center()
+                .rounded(px(RADIUS_INSET))
+                .hover(|s| s.bg(|| theme().muted))
+                .focus(|s| s.bg(|| theme().muted))
+                .active(|s| s.bg(pressed_bg))
+                .child(body(move || label())),
+        );
+    }
+    menu
+}
+
+// Whole surfaces.
+
+/// What a surface says when it has nothing to show, and what to do then.
+pub fn empty(
+    glyph: Glyph,
+    title: impl IntoReactive<SharedString>,
+    detail: impl IntoReactive<SharedString>,
+    actions: Vec<AnyElement>,
+) -> View {
+    view()
+        .flex_1()
+        .items_center()
+        .justify_center()
+        .gap_3()
+        .p_6()
+        .child(icon_of(glyph, EMPTY_ICON, || theme().muted_foreground))
+        .child(heading(title).text_center())
+        .child(caption(detail).text_center().max_w(px(420.)))
+        .child(view().flex_row().gap_2().pt_2().children(actions))
+}
+/// A bar along an edge of the window.
+pub fn bar() -> View {
+    view()
+        .h(px(BAR))
+        .flex_none()
+        .flex_row()
+        .items_center()
+        .gap_2()
+        .px(px(INSET))
+        .bg(|| theme().background)
+}
+
+/// A panel along the right side, which scrolls by itself.
+pub fn side_panel(label: &'static str) -> SidePanel {
+    SidePanel(label)
+}
+pub struct SidePanel(&'static str);
+impl SidePanel {
+    pub fn child(self, content: impl IntoElement) -> View {
+        view()
+            .role(AccessibilityRole::Group)
+            .label(self.0)
+            .w(px(PANEL))
+            .flex_none()
+            .border_l_1()
+            .border_color(|| theme().border)
+            .child(scroll().flex_1().child(view().p(px(INSET)).child(content)))
+    }
+}
+/// A picture shown whole, on the ground the pages have.
+pub fn preview(picture: impl Fn() -> Option<String> + 'static) -> View {
+    view()
+        .w_full()
+        .h(px(PREVIEW))
+        .rounded(px(RADIUS))
+        .overflow_hidden()
+        .bg(stage_bg)
+        .items_center()
+        .justify_center()
+        .child(icon_of(Glyph::Book, 24., || theme().muted_foreground.opacity(0.6)))
+        .child(dynamic(move || {
+            picture().map(|file| {
+                image(file).absolute().inset_0().object_fit(ResizeMode::Contain)
+            })
+        }))
+}
+/// One thing known, under its name.
+pub fn fact(name: &'static str, value: impl Fn() -> SharedString + 'static) -> View {
+    view().child(caption(name)).child(body(value))
+}
+
+/// A cover on the shelf, by what its cell shows now.
+pub struct Cover {
+    pub title: Rc<dyn Fn() -> SharedString>,
+    pub picture: Rc<dyn Fn() -> Option<String>>,
+    /// The picture could not be made.
+    pub failed: Rc<dyn Fn() -> bool>,
+    /// Whether it is chosen, while books are being chosen.
+    pub chosen: Rc<dyn Fn() -> Option<bool>>,
+    pub favorite: Rc<dyn Fn() -> bool>,
+    pub flip_favorite: Rc<dyn Fn()>,
+    pub width: Memo<f32>,
+    /// The grid's one stop of the keyboard focus.
+    pub stop: Rc<dyn Fn() -> bool>,
+}
+pub fn cover(c: Cover, handle: &ElementRef) -> View {
+    let Cover { title, picture, failed, chosen, favorite, flip_favorite, width, stop } =
+        c;
+    let (c1, c2) = (chosen.clone(), chosen.clone());
+    let named = title.clone();
+    // A view rather than a button: a press says the keys held with it.
+    view()
+        .role(AccessibilityRole::Button)
+        .element_ref(handle)
+        .group()
+        .focusable(move || stop())
+        .label(move || named())
+        .accessibility_state(move || nsh_core::AccessibilityState {
+            selected: c1() == Some(true),
+            ..Default::default()
+        })
+        .w(move || px(width.get()))
+        .gap(px(COVER_GAP))
+        .transition_transform()
+        .duration(motion(FAST))
+        .ease_out()
+        .active(|s| s.scale(PRESS))
+        // After a click too: it says which book the keys act on.
+        .focus(|s| {
+            ring(s)
+                .outline_offset(px(4.))
+                .outline_color(|| theme().foreground)
+                .rounded(px(RADIUS))
+        })
+        .child(
+            view()
+                .w_full()
+                .h(move || px(width.get() * COVER_RATIO))
+                .rounded(px(RADIUS))
+                .overflow_hidden()
+                .border_1()
+                .border_color(|| theme().border)
+                .bg(|| theme().muted)
+                .items_center()
+                .justify_center()
+                .child(dynamic(move || {
+                    let glyph = if failed() { Glyph::Alert } else { Glyph::Book };
+                    icon_of(glyph, 24., || theme().muted_foreground.opacity(0.6))
+                }))
+                .child(dynamic(move || {
+                    picture().map(|file| {
+                        image(file)
+                            .absolute()
+                            .inset_0()
+                            .object_fit(ResizeMode::Cover)
+                            .fade_duration(motion(MEDIUM))
+                    })
+                }))
+                // Hovering lifts the cover a step, whatever its colors.
+                .child(
+                    view()
+                        .absolute()
+                        .inset_0()
+                        .bg(|| theme().foreground)
+                        .opacity(0.)
+                        .transition_opacity()
+                        .duration(motion(FAST))
+                        .group_hover(|s| s.opacity(0.1)),
+                )
+                .child(
+                    view()
+                        .absolute()
+                        .inset_0()
+                        .rounded(px(RADIUS))
+                        .border(px(MARK))
+                        .border_color(mark_bg)
+                        .opacity(move || if c2() == Some(true) { 1f32 } else { 0. })
+                        .transition_opacity()
+                        .duration(motion(FAST)),
+                )
+                .child(star(favorite, chosen.clone(), flip_favorite))
+                .child(choice(chosen)),
+        )
+        .child(
+            view()
+                .h(px(CELL_TEXT))
+                .w_full()
+                .child(body(move || title()).number_of_lines(2u32)),
+        )
+}
+
+/// The star in a cover's corner: always there on a favorite, and under the
+/// pointer on the others. While books are chosen it only shows.
+fn star(
+    on: Rc<dyn Fn() -> bool>,
+    chosen: Rc<dyn Fn() -> Option<bool>>,
+    flip: Rc<dyn Fn()>,
+) -> ButtonElement {
+    let choosing = Rc::new(move || chosen().is_some());
+    let (on1, on2, on3) = (on.clone(), on.clone(), on.clone());
+    let (c1, c2) = (choosing.clone(), choosing);
+    let label = move || SharedString::from(favorite_label(on()));
+    let named = label.clone();
+    button()
+        // The grid is one stop of Tab: B does this on a cover.
+        .focusable(false)
+        .accessibility_label(named)
+        .tooltip(tip(move || format!("{}（B）", label()).into()))
+        .absolute()
+        .top(px(8.))
+        .right(px(8.))
+        .size(px(CHOICE))
+        .rounded(px(CHOICE / 2.))
+        .items_center()
+        .justify_center()
+        .bg(|| theme().background)
+        .pointer_events(move || {
+            if c1() { nsh_core::PointerEvents::None } else { nsh_core::PointerEvents::Auto }
+        })
+        .opacity(move || if on1() { 1f32 } else { 0. })
+        .group_hover(move |s| {
+            s.opacity(move || if on2() || !c2() { 1f32 } else { 0. })
+        })
+        .transition_all()
+        .duration(motion(FAST))
+        .ease_out()
+        .active(|s| s.scale(PRESS))
+        .on_press(move || flip())
+        .child(dynamic(move || {
+            if on3() {
+                icon_of(Glyph::Starred, 14., favorite_ink)
+            } else {
+                icon_of(Glyph::Star, 14., || theme().muted_foreground)
+            }
+        }))
+}
+/// What pressing the star does.
+pub fn favorite_label(on: bool) -> &'static str {
+    if on { "お気に入りから外す" } else { "お気に入りに追加" }
+}
+
+/// The mark in a cover's corner that says whether it is chosen.
+fn choice(chosen: Rc<dyn Fn() -> Option<bool>>) -> View {
+    let (on, shown) = (chosen.clone(), chosen.clone());
+    let tick = move || if chosen() == Some(true) { 1f32 } else { 0. };
+    view()
+        .absolute()
+        .top(px(8.))
+        .left(px(8.))
+        .size(px(CHOICE))
+        .rounded(px(CHOICE / 2.))
+        .items_center()
+        .justify_center()
+        .border(px(MARK))
+        .border_color(move || if on() == Some(true) { mark_bg() } else { theme().muted_foreground })
+        .bg(|| theme().background)
+        .opacity(move || if shown().is_some() { 1f32 } else { 0. })
+        .transition_all()
+        .duration(motion(FAST))
+        .child(
+            view()
+                .absolute()
+                .inset_0()
+                .rounded(px(CHOICE / 2.))
+                .items_center()
+                .justify_center()
+                .bg(mark_bg)
+                .opacity(tick)
+                .transition_opacity()
+                .duration(motion(FAST))
+                .child(icon_of(Glyph::Check, 14., on_mark)),
+        )
+}
+
+/// A tab of the strip. It takes the strip's whole height, so that the pointer
+/// finds it at the very top of the screen; what is drawn is inside. `close` is `None` for one that stays.
+pub fn strip_tab(
+    glyph: Glyph,
+    name: String,
+    selected: impl Fn() -> bool + Copy + 'static,
+    press: impl Fn() + 'static,
+    close: Option<Rc<dyn Fn()>>,
+) -> impl IntoElement {
+    let tipped: SharedString = name.clone().into();
+    let fixed = close.is_none();
+    let middle = close.clone();
+    let spoken = if fixed { "" } else { "Ctrl+W で閉じます" };
+    let pill = view()
+        .w_full()
+        .h(px(CONTROL))
+        .pl_2()
+        .pr(px(if fixed { 12. } else { 4. }))
+        .gap_2()
+        .flex_row()
+        .items_center()
+        .rounded(px(RADIUS))
+        .transition_colors()
+        .duration(motion(FAST))
+        .ease_out()
+        .bg(move || if selected() { selected_bg() } else { clear() })
+        .group_hover(move |s| {
+            s.bg(move || if selected() { selected_bg() } else { theme().foreground.opacity(0.08) })
+        })
+        .group_active(|s| s.bg(pressed_bg))
+        .group_focus_visible(ring)
+        .child(quiet_icon(glyph))
+        .child(body(name.clone()).flex_1().min_w_0().truncate());
+    let mut t = nsh_base::tab()
+        .selected(selected)
+        .group()
+        .accessibility_label(name)
+        .accessibility_description(spoken)
+        .tooltip(tip(move || tipped.clone()))
+        .on_press(move |_: &()| press())
+        .on_mouse_up(move |e: &MouseEvent| {
+            if let (Some(nsh_core::MouseButton::Middle), Some(close)) = (e.button, &middle) {
+                close()
+            }
+        })
+        .h(px(BAR))
+        .px(px(2.))
+        .justify_center();
+    t = if fixed {
+        t.flex_none()
+    } else {
+        t.w(px(TAB)).flex_shrink(1.).min_w(px(TAB_MIN)).max_w(px(TAB))
+    };
+    match close {
+        None => t.child(pill),
+        Some(close) => t.child(pill.child(
+            button()
+                .accessibility_label("タブを閉じる")
+                .size(px(20.))
+                .flex_none()
+                .items_center()
+                .justify_center()
+                .rounded(px(RADIUS_INSET))
+                .transition_colors()
+                .duration(motion(FAST))
+                .hover(|s| s.bg(|| theme().foreground.opacity(0.12)))
+                .active(|s| s.scale(PRESS))
+                .focus_visible(ring)
+                .on_press(move || close())
+                .child(icon_of(Glyph::Close, 14., || theme().muted_foreground)),
+        )),
+    }
+}
+/// Over the window while files are dragged onto it.
+pub fn drop_wash(on: impl Fn() -> bool + 'static, label: &'static str) -> impl IntoElement {
+    let on = Rc::new(on);
+    let shown = on.clone();
+    view()
+        .absolute()
+        .inset_0()
+        .pointer_events(nsh_core::PointerEvents::None)
+        .items_center()
+        .justify_center()
+        .bg(|| theme().background.opacity(0.8))
+        .opacity(move || if shown() { 1_f32 } else { 0. })
+        .transition_opacity()
+        .duration(motion(FAST))
+        .child(when(move || on(), move || heading(label)))
+}

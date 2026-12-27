@@ -1,0 +1,577 @@
+//! The whole app without a screen: shelf, reader and tabs.
+use nsh_app_image_viewer_nsh::App;
+use nsh_app_image_viewer_nsh::data::picture::{Pixels, to_jpeg};
+use nsh_engine::{EngineConfig, Environment, Os, Points, Root, Size};
+use nsh_testing::{DialogAnswer, Headless};
+use std::io::Write;
+use std::path::Path;
+use std::time::Duration;
+
+type Test = Result<(), String>;
+
+fn jpeg(width: u32, height: u32) -> Vec<u8> {
+    to_jpeg(&Pixels { width, height, data: vec![180; (width * height * 4) as usize] }, 80).unwrap()
+}
+fn zip(path: &Path, pages: &[(u32, u32)]) {
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let mut zip = zip::ZipWriter::new(std::fs::File::create(path).unwrap());
+    for (i, (w, h)) in pages.iter().enumerate() {
+        zip.start_file(format!("{}.jpg", i + 1), zip::write::SimpleFileOptions::default()).unwrap();
+        zip.write_all(&jpeg(*w, *h)).unwrap();
+    }
+    zip.finish().unwrap();
+}
+fn library() -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    zip(&dir.path().join("本 10.zip"), &[(70, 100); 4]);
+    zip(&dir.path().join("sub/本 2.cbz"), &[(70, 100); 9]);
+    std::fs::write(dir.path().join("壊れた本.zip"), "junk").unwrap();
+    dir
+}
+fn start() -> Headless {
+    let mut environment = Environment::default();
+    environment.os = Os::Windows;
+    Headless::start(EngineConfig {
+        environment,
+        viewport: Size { width: Points(1200.), height: Points(800.) },
+        ..EngineConfig::new(Root::of::<App>())
+    })
+    .unwrap()
+}
+/// The app with the library registered.
+fn shelf(library: &tempfile::TempDir) -> Result<Headless, String> {
+    shelf_of(library.path(), "label:本 10")
+}
+fn shelf_of(library: &Path, first: &str) -> Result<Headless, String> {
+    let mut app = start();
+    app.wait_for("漫画のフォルダを登録してください")?;
+    app.on_open_dialog(vec![library.into()])?;
+    app.press("フォルダを登録 >> nth=0")?;
+    app.wait_for(first)?;
+    Ok(app)
+}
+
+/// A click takes the focus there, and Enter opens.
+fn open(app: &mut Headless, book: &str) -> Test {
+    app.press(book)?;
+    app.press_key("enter")
+}
+
+#[test]
+fn a_folder_registers_and_its_books_open_in_tabs() -> Test {
+    let library = library();
+    let mut app = shelf(&library)?;
+    app.wait_for("label:本 2")?;
+    open(&mut app, "label:本 2")?;
+    // The cover alone, then pairs.
+    app.wait_for("1 / 9")?;
+    app.press_key("left")?;
+    app.wait_for("2-3 / 9")?;
+    app.press_key("space")?;
+    app.wait_for("4-5 / 9")?;
+    app.press_key("right")?;
+    app.wait_for("2-3 / 9")?;
+    app.press_key("end")?;
+    app.wait_for("8-9 / 9")?;
+    app.press_key("home")?;
+    app.wait_for("1 / 9")?;
+    // Another beside it, and back.
+    app.press("本棚")?;
+    open(&mut app, "label:本 10")?;
+    app.wait_for("1 / 4")?;
+    app.press_key("ctrl+shift+tab")?;
+    app.wait_for("1 / 9")?;
+    app.press_key("ctrl+w")?;
+    app.wait_for("1 / 4")?;
+    app.press_key("ctrl+w")?;
+    app.wait_for("label:本 2")
+}
+#[test]
+fn the_reader_changes_how_pages_are_laid_out() -> Test {
+    let library = library();
+    let mut app = shelf(&library)?;
+    open(&mut app, "label:本 2")?;
+    app.wait_for("1 / 9")?;
+    app.press_key("left")?;
+    app.wait_for("2-3 / 9")?;
+    app.press("単ページ")?;
+    app.wait_for("2 / 9")?;
+    app.press("見開き")?;
+    app.wait_for("2-3 / 9")?;
+    app.press("label:表紙を1ページで表示")?;
+    app.wait_for("1-2 / 9")?;
+    app.press("左開き")?;
+    app.press_key("right")?;
+    app.wait_for("3-4 / 9")
+}
+#[test]
+fn a_book_opens_at_its_start_again() -> Test {
+    let library = library();
+    let mut app = shelf(&library)?;
+    open(&mut app, "label:本 2")?;
+    app.wait_for("1 / 9")?;
+    app.press_key("left")?;
+    app.wait_for("2-3 / 9")?;
+    // Still there from another tab, but not once closed.
+    app.press("本棚")?;
+    app.press_key("ctrl+tab")?;
+    app.wait_for("2-3 / 9")?;
+    app.press_key("ctrl+w")?;
+    app.wait_for("label:本 2")?;
+    app.wait_for_gone("2-3 / 9", Duration::from_secs(5))?;
+    open(&mut app, "label:本 2")?;
+    app.wait_for("1 / 9")
+}
+#[test]
+fn shelves_open_in_tabs_of_their_own() -> Test {
+    let library = library();
+    let mut app = shelf(&library)?;
+    let gone = Duration::from_secs(5);
+    // The first shelf: a search, and a book chosen.
+    app.type_text("label:タイトルで検索", "10")?;
+    app.wait_for_gone("label:本 2", gone)?;
+    app.press("選択")?;
+    app.press("label:本 10")?;
+    app.wait_for("1冊を選択中")?;
+    // Another starts with everything and nothing chosen.
+    app.press_key("ctrl+t")?;
+    app.wait_for("label:本 2")?;
+    app.wait_for_gone("1冊を選択中", gone)?;
+    app.press("お気に入り")?;
+    app.wait_for("お気に入りはまだありません")?;
+    // A book closed comes back to the shelf it was opened from.
+    app.press("すべて")?;
+    open(&mut app, "label:本 2")?;
+    app.wait_for("1 / 9")?;
+    app.press_key("ctrl+w")?;
+    app.wait_for("label:本 2")?;
+    // The first is as it was left.
+    app.press_key("ctrl+shift+tab")?;
+    app.wait_for("1冊を選択中")?;
+    app.wait_for_gone("label:本 2", gone)?;
+    // Closing it leaves the other, which stays.
+    app.press_key("ctrl+w")?;
+    app.wait_for("label:本 2")?;
+    app.wait_for_gone("label:タブを閉じる", gone)?;
+    app.press_key("ctrl+w")?;
+    app.wait_for("label:本 2")?;
+    app.press("label:新しい本棚タブ")?;
+    app.wait_for("label:タブを閉じる >> nth=1")
+}
+#[test]
+fn the_shelf_filters_and_says_when_nothing_matches() -> Test {
+    let library = library();
+    let mut app = shelf(&library)?;
+    app.type_text("label:タイトルで検索", "10")?;
+    app.wait_for_gone("label:本 2", Duration::from_secs(5))?;
+    app.wait_for("label:本 10")?;
+    app.type_text("label:タイトルで検索", "ない本")?;
+    app.wait_for("見つかりません")?;
+    app.press("検索を消す")?;
+    app.wait_for("label:本 2")
+}
+/// These titles once made the sort panic, which left the shelf empty.
+#[test]
+fn titles_with_digits_of_both_widths_are_all_listed() -> Test {
+    let library = tempfile::tempdir().unwrap();
+    for name in [
+        "15年目の本16", "17年目の本15", "21年目の本19", "23年目の本14", "26年目の本11", "30年目の本12",
+        "30年目の本18", "6年目の本10", "6年目の本13", "8年目の本17", "猫の本20", "１年目の本0",
+        "１年目の本4", "１０年目の本3", "１０年目の本9", "２年目の本2", "２年目の本6", "２年目の本8",
+        "３年目の本1", "３年目の本7", "５年目の本5",
+    ] {
+        zip(&library.path().join(format!("{name}.zip")), &[(7, 10)]);
+    }
+    let mut app = shelf_of(library.path(), "label:１年目の本0")?;
+    app.press_key("end")?;
+    app.wait_for("label:猫の本20")
+}
+#[test]
+fn a_seven_zip_pairs_its_pages_by_their_shape() -> Test {
+    let (pages, library) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    for (i, w) in [70, 70, 70, 140, 70, 70].into_iter().enumerate() {
+        std::fs::write(pages.path().join(format!("{}.jpg", i + 1)), jpeg(w, 100)).unwrap();
+    }
+    let mut out = sevenz_rust2::ArchiveWriter::create(library.path().join("七.7z")).unwrap();
+    out.push_source_path(pages.path(), |_| true).unwrap();
+    out.finish().unwrap();
+    let mut app = shelf_of(library.path(), "label:七")?;
+    open(&mut app, "label:七")?;
+    app.wait_for("1 / 6")?;
+    app.press_key("left")?;
+    app.wait_for("2-3 / 6")?;
+    app.press_key("left")?;
+    app.wait_for("4 / 6")?;
+    app.press_key("left")?;
+    app.wait_for("5-6 / 6")
+}
+#[test]
+fn a_broken_book_says_so_and_closes() -> Test {
+    let library = library();
+    let mut app = shelf(&library)?;
+    open(&mut app, "label:壊れた本")?;
+    app.wait_for("この本を開けません")?;
+    app.press("text:タブを閉じる")?;
+    app.wait_for("label:本 2")
+}
+#[test]
+fn a_folder_leaves_the_shelf_from_its_menu() -> Test {
+    let library = library();
+    let mut app = shelf(&library)?;
+    let name = library.path().file_name().unwrap().to_string_lossy().into_owned();
+    app.right_click(&format!("label:{name}"))?;
+    app.press("登録を解除")?;
+    app.wait_for("漫画のフォルダを登録してください")
+}
+
+#[test]
+fn shift_and_ctrl_choose_with_the_keys() -> Test {
+    let library = tempfile::tempdir().unwrap();
+    for i in 1..=6 {
+        zip(&library.path().join(format!("第{i}巻.zip")), &[(70, 100); 2]);
+    }
+    let mut app = shelf_of(library.path(), "label:第1巻")?;
+    app.press("label:第2巻")?;
+    app.press_key("shift+right")?;
+    app.wait_for("2冊を選択中")?;
+    app.press_key("shift+right")?;
+    app.wait_for("3冊を選択中")?;
+    // Back over the start, the range turns round: 1 and 2.
+    for _ in 0..3 {
+        app.press_key("shift+left")?;
+    }
+    app.wait_for("2冊を選択中")?;
+    // One further off beside them, and a range from there.
+    app.press_key("ctrl+right")?;
+    app.press_key("ctrl+right")?;
+    app.press_key("ctrl+right")?;
+    app.wait_for("2冊を選択中")?;
+    app.press_key("ctrl+space")?;
+    app.wait_for("3冊を選択中")?;
+    app.press_key("ctrl+shift+end")?;
+    app.wait_for("5冊を選択中")?;
+    app.press_key("ctrl+space")?;
+    app.wait_for("4冊を選択中")?;
+    // Without Ctrl a range takes the others' place.
+    app.press_key("shift+left")?;
+    app.wait_for("2冊を選択中")?;
+    app.press_key("escape")?;
+    app.wait_for("text:選択")
+}
+#[test]
+fn the_details_follow_the_focus_and_can_be_put_away() -> Test {
+    let library = library();
+    let mut app = shelf(&library)?;
+    app.press("label:本 10")?;
+    app.wait_for("4ページ")?;
+    app.wait_for("ZIPアーカイブ")?;
+    app.press("label:本 2")?;
+    app.wait_for("9ページ")?;
+    app.press("label:壊れた本")?;
+    app.wait_for("読み取れません")?;
+    app.wait_for("4 バイト")?;
+    app.press_key("i")?;
+    app.wait_for_gone("ページ数", Duration::from_secs(5))?;
+    app.press("label:詳細")?;
+    app.wait_for("ページ数")
+}
+#[test]
+fn a_menu_opens_a_book_in_its_default_app() -> Test {
+    let library = library();
+    let mut app = shelf(&library)?;
+    app.right_click("label:本 10")?;
+    app.press("標準のアプリで開く")?;
+    app.wait(Duration::from_millis(200))?;
+    let asked = nsh_core::file_dialog::FileRequest::OpenPath(library.path().join("本 10.zip"));
+    assert!(app.screen().file_requests().contains(&asked));
+    Ok(())
+}
+#[test]
+fn the_keys_move_over_the_shelf_and_a_click_opens_nothing() -> Test {
+    let library = tempfile::tempdir().unwrap();
+    for (name, pages) in [("一", 2), ("二", 3), ("三", 4)] {
+        zip(&library.path().join(format!("{pages}{name}.zip")), &vec![(70, 100); pages]);
+    }
+    let mut app = shelf_of(library.path(), "label:2一")?;
+    app.press("label:2一")?;
+    app.wait(Duration::from_millis(500))?;
+    assert!(app.wait_for("1 / 2").is_err());
+    app.press_key("right")?;
+    app.press_key("enter")?;
+    app.wait_for("1 / 3")?;
+    // Back on the shelf the keys go on from there.
+    app.press_key("ctrl+w")?;
+    app.press_key("right")?;
+    app.press_key("enter")?;
+    app.wait_for("1 / 4")?;
+    app.press_key("ctrl+w")?;
+    app.press_key("home")?;
+    app.press_key("ctrl+enter")?;
+    app.wait_for("1冊を選択中")?;
+    app.press_key("escape")?;
+    app.press_key("home")?;
+    app.press_key("enter")?;
+    app.wait_for("1 / 2")
+}
+/// Where covers are, whatever way the shelf was scrolled.
+#[test]
+fn the_shelf_scrolls_only_for_a_cover_out_of_view() -> Test {
+    let library = tempfile::tempdir().unwrap();
+    for i in 1..=60 {
+        zip(&library.path().join(format!("第{i:02}巻.zip")), &[(70, 100)]);
+    }
+    let mut app = shelf_of(library.path(), "label:第01巻")?;
+    let still = |app: &mut Headless| app.wait(Duration::from_millis(400));
+    let top = |app: &Headless, i: usize| -> Option<f32> {
+        app.screen().layout(&format!("id:shelf >> label:第{i:02}巻")).ok()?.map(|l| {
+            l.bounds.origin.y.0
+        })
+    };
+    app.press("label:第01巻")?;
+    still(&mut app)?;
+    let first = top(&app, 1).unwrap();
+    // Along the top row and against the top edge nothing moves.
+    for key in ["right", "right", "up", "left", "up", "home"] {
+        app.press_key(key)?;
+        still(&mut app)?;
+        assert_eq!(top(&app, 1), Some(first), "after {key}");
+    }
+    // Nor against the bottom edge, once there.
+    app.press_key("end")?;
+    still(&mut app)?;
+    let last = top(&app, 60).unwrap();
+    // All of it shows, with the room below that the rows above have.
+    let cover = app.screen().layout("id:shelf >> label:第60巻")?.unwrap();
+    assert!(!cover.clipped);
+    let list = app.screen().layout("id:shelf")?.unwrap().bounds;
+    let below = list.origin.y.0 + list.size.height.0
+        - (cover.bounds.origin.y.0 + cover.bounds.size.height.0);
+    assert!((below - 12.).abs() <= 1., "{below}");
+    for key in ["down", "end", "left", "right", "down"] {
+        app.press_key(key)?;
+        still(&mut app)?;
+        assert_eq!(top(&app, 60), Some(last), "after {key}");
+    }
+    // One row up is in view already.
+    app.press_key("up")?;
+    still(&mut app)?;
+    assert_eq!(top(&app, 60), Some(last));
+    // Further up it does scroll, and comes to rest where it began.
+    app.press_key("home")?;
+    still(&mut app)?;
+    assert_eq!(top(&app, 1), Some(first));
+    Ok(())
+}
+#[test]
+fn favorites_are_listed_by_themselves() -> Test {
+    let library = library();
+    let mut app = shelf(&library)?;
+    app.press("お気に入り")?;
+    app.wait_for("お気に入りはまだありません")?;
+    app.press("すべて")?;
+    app.wait_for("label:本 10")?;
+    // From the menu of one, and from the reader of another.
+    app.right_click("label:本 10")?;
+    app.press("text:お気に入りに追加")?;
+    app.press("お気に入り")?;
+    app.wait_for_gone("label:本 2", Duration::from_secs(5))?;
+    app.wait_for("label:本 10")?;
+    app.press("すべて")?;
+    open(&mut app, "label:本 2")?;
+    app.wait_for("1 / 9")?;
+    app.press_key("b")?;
+    app.press_key("ctrl+w")?;
+    app.press("お気に入り")?;
+    app.wait_for("label:本 2")?;
+    app.wait_for("label:本 10")?;
+    // Both let go at once.
+    app.press("text:選択")?;
+    app.press("すべて選択")?;
+    app.press("text:お気に入りから外す")?;
+    app.wait_for("お気に入りはまだありません")
+}
+#[test]
+fn a_cover_s_star_marks_it_without_opening_it() -> Test {
+    let library = tempfile::tempdir().unwrap();
+    zip(&library.path().join("一冊.zip"), &[(70, 100); 2]);
+    let mut app = shelf_of(library.path(), "label:一冊")?;
+    app.hover("label:一冊")?;
+    app.press("id:shelf >> label:お気に入りに追加")?;
+    app.wait_for("label:お気に入りから外す")?;
+    app.wait_for_gone("1 / 2", Duration::from_millis(300))?;
+    app.press("お気に入り")?;
+    app.wait_for("label:一冊")
+}
+
+/// Both kinds of RAR, where WinRAR is there to write them.
+#[test]
+fn rar_archives_open_solid_or_not() -> Test {
+    let rar = Path::new(r"C:\Program Files\WinRAR\Rar.exe");
+    if !rar.exists() {
+        eprintln!("skipped: no Rar.exe");
+        return Ok(());
+    }
+    let (pages, books) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    for i in 1..=12u32 {
+        std::fs::write(pages.path().join(format!("頁{i}.jpg")), jpeg(60 + i, 100)).unwrap();
+    }
+    for (name, solid) in [("ふつう.rar", "-s-"), ("ソリッド.cbr", "-s")] {
+        let path = books.path().join(name);
+        let done = std::process::Command::new(rar)
+            .current_dir(pages.path())
+            .args(["a", "-idq", solid])
+            .arg(&path)
+            .arg("*.jpg")
+            .status()
+            .unwrap();
+        assert!(done.success());
+        let spools = tempfile::tempdir().unwrap();
+        let book = nsh_app_image_viewer_nsh::data::archive::Book::open(&path, spools.path())?;
+        assert_eq!(book.len(), 12);
+        // The last first, as a jump of the slider would.
+        for i in (0..12).rev() {
+            assert_eq!(book.names[i], format!("頁{}.jpg", i + 1));
+            assert_eq!(book.size(i), Some((61 + i as u32, 100)), "{name} {i}");
+        }
+    }
+    let mut app = shelf_of(books.path(), "label:ソリッド")?;
+    open(&mut app, "label:ソリッド")?;
+    app.wait_for("1 / 12")?;
+    app.press_key("left")?;
+    app.wait_for("2-3 / 12")
+}
+
+/// Files deleted by a test go here, not to this computer's Recycle Bin.
+fn bin() -> &'static Path {
+    nsh_app_image_viewer_nsh::data::trash::STAND_IN
+        .get_or_init(|| tempfile::tempdir().unwrap().keep())
+}
+/// Answers the question once it shows: it comes a moment after the step that
+/// asks, as the files are looked at first.
+fn answer(app: &mut Headless, title: &str, button: &str) -> Test {
+    let end = std::time::Instant::now() + Duration::from_secs(5);
+    while app.pending_dialog().is_none() && std::time::Instant::now() < end {
+        app.wait(Duration::from_millis(20))?;
+    }
+    let asked = app.pending_dialog().and_then(|d| d.title.clone());
+    assert_eq!(asked.as_deref(), Some(title));
+    app.answer_dialog(DialogAnswer::Press(button.into()))
+}
+#[test]
+fn chosen_books_are_deleted_once_confirmed() -> Test {
+    let bin = bin();
+    let library = library();
+    let at = |p: &str| library.path().join(p);
+    zip(&at("残す本.zip"), &[(70, 100); 2]);
+    let mut app = shelf(&library)?;
+    open(&mut app, "label:本 2")?;
+    app.wait_for("1 / 9")?;
+    app.press("本棚")?;
+
+    app.press("text:選択")?;
+    app.wait_for("本を選んでください")?;
+    // Its tab has the same name.
+    app.press("label:本 2 >> nth=0")?;
+    app.press("label:本 10")?;
+    app.wait_for("2冊を選択中")?;
+    // One let go, and taken again.
+    app.press("label:本 10")?;
+    app.wait_for("1冊を選択中")?;
+    app.press("label:本 10")?;
+    app.wait_for("2冊を選択中")?;
+
+    // Called off, nothing goes.
+    app.answer_dialogs_myself();
+    app.press("text:削除")?;
+    answer(&mut app, "2冊を削除しますか？", "キャンセル")?;
+    app.wait(Duration::from_millis(300))?;
+    assert!(at("本 10.zip").exists() && at("sub/本 2.cbz").exists());
+    app.wait_for("2冊を選択中")?;
+
+    app.press("text:削除")?;
+    answer(&mut app, "2冊を削除しますか？", "ごみ箱へ移す")?;
+    app.wait_for_gone("label:本 10", Duration::from_secs(5))?;
+    // Its tab went with it.
+    app.wait_for_gone("label:本 2", Duration::from_secs(5))?;
+    app.wait_for("label:残す本")?;
+    app.wait_for("text:選択")?;
+    assert!(!at("本 10.zip").exists() && !at("sub/本 2.cbz").exists());
+    assert!(at("残す本.zip").exists() && at("壊れた本.zip").exists());
+    assert!(bin.join("本 10.zip").exists() && bin.join("本 2.cbz").exists());
+    Ok(())
+}
+#[test]
+fn a_book_a_search_hides_is_not_deleted_with_the_chosen() -> Test {
+    bin();
+    let library = tempfile::tempdir().unwrap();
+    for name in ["赤い本.zip", "青い本.zip"] {
+        zip(&library.path().join(name), &[(70, 100); 2]);
+    }
+    let mut app = shelf_of(library.path(), "label:赤い本")?;
+    app.press_key("ctrl+a")?;
+    app.wait_for("2冊を選択中")?;
+    app.press_key("escape")?;
+    app.type_text("label:タイトルで検索", "赤")?;
+    app.wait_for_gone("label:青い本", Duration::from_secs(5))?;
+    app.press("text:選択")?;
+    app.press("すべて選択")?;
+    app.wait_for("1冊を選択中")?;
+    app.answer_dialogs_myself();
+    app.press_key("delete")?;
+    answer(&mut app, "「赤い本」を削除しますか？", "ごみ箱へ移す")?;
+    app.wait_for("見つかりません")?;
+    assert!(library.path().join("青い本.zip").exists());
+    assert!(!library.path().join("赤い本.zip").exists());
+    Ok(())
+}
+#[test]
+fn the_open_book_is_deleted_from_the_reader() -> Test {
+    bin();
+    let library = tempfile::tempdir().unwrap();
+    for (name, pages) in [("甲", 2), ("乙", 3), ("丙", 4)] {
+        zip(&library.path().join(format!("{pages}{name}.zip")), &vec![(70, 100); pages]);
+    }
+    let mut app = shelf_of(library.path(), "label:2甲")?;
+    app.answer_dialogs_myself();
+    open(&mut app, "label:2甲")?;
+    app.wait_for("1 / 2")?;
+    app.press_key("delete")?;
+    answer(&mut app, "「2甲」を削除しますか？", "キャンセル")?;
+    app.wait(Duration::from_millis(200))?;
+    app.wait_for("1 / 2")?;
+    assert!(library.path().join("2甲.zip").exists());
+    app.press_key("delete")?;
+    answer(&mut app, "「2甲」を削除しますか？", "ごみ箱へ移す")?;
+    // Back on the shelf, without it.
+    app.wait_for("label:3乙")?;
+    app.wait_for_gone("label:2甲", Duration::from_secs(5))?;
+    assert!(!library.path().join("2甲.zip").exists());
+    // The keys go on from there. And from the button.
+    app.wait(Duration::from_millis(300))?;
+    app.press_key("enter")?;
+    app.wait_for("1 / 3")?;
+    app.press("label:ファイルを削除")?;
+    answer(&mut app, "「3乙」を削除しますか？", "ごみ箱へ移す")?;
+    app.wait_for_gone("label:3乙", Duration::from_secs(5))?;
+    app.wait_for("label:4丙")?;
+    assert!(!library.path().join("3乙.zip").exists());
+    assert!(library.path().join("4丙.zip").exists());
+    Ok(())
+}
+#[test]
+fn a_menu_deletes_one_book() -> Test {
+    bin();
+    let library = tempfile::tempdir().unwrap();
+    for name in ["一冊目.zip", "二冊目.zip"] {
+        zip(&library.path().join(name), &[(70, 100); 2]);
+    }
+    let mut app = shelf_of(library.path(), "label:一冊目")?;
+    app.answer_dialogs_myself();
+    app.right_click("label:一冊目")?;
+    app.press("削除…")?;
+    answer(&mut app, "「一冊目」を削除しますか？", "ごみ箱へ移す")?;
+    app.wait_for_gone("label:一冊目", Duration::from_secs(5))?;
+    assert!(library.path().join("二冊目.zip").exists());
+    assert!(!library.path().join("一冊目.zip").exists());
+    Ok(())
+}
