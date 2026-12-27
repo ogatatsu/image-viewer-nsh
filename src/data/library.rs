@@ -40,6 +40,9 @@ fn walk(dir: &Path, depth: usize, out: &mut Vec<Item>) {
             }
             walk(&path, depth + 1, out);
         } else if archive::is_archive(&path) {
+            if !archive::is_book(&path) {
+                continue;
+            }
             out.extend(item(&path, 0));
         } else {
             let name = entry.file_name().to_string_lossy().into_owned();
@@ -100,6 +103,21 @@ mod tests {
         names.sort();
         assert_eq!(names, ["a", "v2", "第1巻"]);
         assert!(scan(&dir.path().join("gone")).is_none());
+    }
+    #[test]
+    fn a_book_named_like_a_later_part_is_listed() {
+        let rar = crate::data::trash::tests::rar;
+        let dir = tempfile::tempdir().unwrap();
+        for (name, part) in [
+            ("x.part1.rar", Some(0)), ("x.part2.rar", Some(1)),
+            ("y.part1.rar", None), ("y.part2.rar", None),
+        ] {
+            std::fs::write(dir.path().join(name), rar(part)).unwrap();
+        }
+        std::fs::write(dir.path().join("z.part2.rar"), "cut off").unwrap();
+        let mut names: Vec<_> = scan(dir.path()).unwrap().into_iter().map(|i| i.name).collect();
+        names.sort();
+        assert_eq!(names, ["x.part1", "y.part1", "y.part2"]);
     }
     #[test]
     fn a_folder_with_another_first_picture_has_another_cover() {

@@ -616,6 +616,50 @@ fn of_pictures_opened_together_the_last_shows() -> Test {
     Ok(())
 }
 #[test]
+fn a_picture_that_came_into_an_open_folder_shows() -> Test {
+    let library = library();
+    let pictures = tempfile::tempdir().unwrap();
+    let at = |n: &str| pictures.path().join(n);
+    for n in 1..=5 {
+        std::fs::write(at(&format!("{n}.jpg")), jpeg(70, 100)).unwrap();
+    }
+    let mut app = shelf(&library)?;
+    app.on_open_dialog(vec![at("1.jpg")])?;
+    app.press_key("ctrl+o")?;
+    app.wait_for("1 / 5")?;
+    for n in 6..=9 {
+        std::fs::write(at(&format!("{n}.jpg")), jpeg(70, 100)).unwrap();
+    }
+    app.on_open_dialog(vec![at("8.JPG")])?;
+    app.press_key("ctrl+o")?;
+    app.wait_for("8-9 / 9")?;
+    // In the tab there was: closing it leaves none.
+    app.press_key("ctrl+w")?;
+    app.wait_for("label:本 10")
+}
+#[test]
+fn a_book_counts_as_read_once_it_shows() -> Test {
+    let library = library();
+    let mut app = shelf(&library)?;
+    app.press("label:本 10")?;
+    app.wait_for("4ページ")?;
+    app.right_click("label:本 10")?;
+    app.press("別のタブで開いておく")?;
+    app.wait(Duration::from_millis(500))?;
+    app.wait_for("まだ読んでいません")?;
+    app.press_key("ctrl+tab")?;
+    app.wait_for("1 / 4")?;
+    app.press("本棚")?;
+    app.wait_for_gone("まだ読んでいません", Duration::from_secs(5))?;
+    // One that cannot be opened was not read.
+    open(&mut app, "label:壊れた本")?;
+    app.wait(Duration::from_millis(500))?;
+    app.press_key("ctrl+w")?;
+    app.press("本棚")?;
+    app.press("label:壊れた本")?;
+    app.wait_for("まだ読んでいません")
+}
+#[test]
 fn deleting_on_one_shelf_leaves_the_rest_chosen_on_another() -> Test {
     bin();
     let library = tempfile::tempdir().unwrap();

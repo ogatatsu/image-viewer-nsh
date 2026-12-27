@@ -38,7 +38,7 @@ fn native(registry: &mut Registry) {
 /// The files a start of the app was given.
 fn given(start: &SecondInstance) -> Vec<PathBuf> {
     let paths = start.args.iter().filter(|a| !a.starts_with("--"));
-    paths.map(|a| Path::new(&start.cwd).join(a)).filter(|p| p.exists()).collect()
+    paths.map(|a| Path::new(&start.cwd).join(a)).collect()
 }
 #[component]
 pub fn App() -> impl IntoElement {

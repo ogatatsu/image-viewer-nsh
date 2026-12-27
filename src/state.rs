@@ -122,6 +122,32 @@ fn known<T: Default>(read: std::io::Result<T>, file: PathBuf, unread: &mut Vec<P
     })
 }
 
+/// What a path given to the app is.
+enum Given {
+    /// To register.
+    Folder(PathBuf),
+    /// To open, at the picture of that name.
+    Book(PathBuf, Option<String>),
+}
+impl Given {
+    /// Blocks. `any` file was chosen as a book, whatever its name.
+    fn of(path: PathBuf, register: bool, any: bool) -> Option<Self> {
+        let is_dir = match std::fs::metadata(&path) {
+            Ok(meta) => meta.is_dir(),
+            Err(_) if any => false,
+            Err(_) => return None,
+        };
+        if is_dir {
+            return Some(if register { Self::Folder(path) } else { Self::Book(path, None) });
+        }
+        let name = path.file_name()?.to_string_lossy().into_owned();
+        match path.parent() {
+            Some(folder) if archive::is_picture(&name) => Some(Self::Book(folder.into(), Some(name))),
+            _ => (any || archive::is_book(&path)).then_some(Self::Book(path, None)),
+        }
+    }
+}
+
 /// Some names, one on a line.
 fn listed<'a>(names: impl ExactSizeIterator<Item = &'a str>) -> String {
     const MOST: usize = 5;
@@ -346,7 +372,12 @@ impl State {
     }
     // The shelf.
 
+    /// Whether the settings are there but could not be read.
+    fn no_settings(self) -> bool {
+        self.kept.with(|k| k.unread.contains(&k.paths.settings()))
+    }
     pub fn rescan(self) {
+        let no_settings = self.no_settings();
         let folders = self.settings.with_untracked(|s| s.folders.clone());
         let old = self.items.with_untracked(|i| i.to_vec());
         let (number, send) =
@@ -363,12 +394,20 @@ impl State {
                 });
                 items.extend(found.into_iter().filter(|i| seen.insert(i.path.clone())));
             }
+            // The folders of these are not known now: they stay as they were.
+            if no_settings {
+                items.extend(old.into_iter().filter(|i| seen.insert(i.path.clone())))
+            }
             let _ = send.try_send(Scan { number, items, missing });
         });
     }
     /// Remembers what the latest scan found, and removes the thumbnails of
     /// what is no longer there.
     fn keep(self, number: u64, items: Vec<Item>) {
+        // Without the registered folders this is not all there is.
+        if self.no_settings() {
+            return;
+        }
         let (paths, latest, keeping) =
             self.kept.with(|k| (k.paths.clone(), k.scan.clone(), k.keeping.clone()));
         let work = move || {
@@ -533,6 +572,7 @@ impl State {
             let why = [
                 (Failure::NoBin, "ごみ箱を使えないドライブにあるため、完全に消えてしまわないよう削除を中止しました。"),
                 (Failure::Away, "ドライブがつながっていません。つなぎ直してから、もう一度お試しください。"),
+                (Failure::Changed, "確認している間にファイルの中身が変わったため、削除を中止しました。もう一度お試しください。"),
                 (Failure::Other, "ほかのアプリで開いているか、削除する権限がない可能性があります。"),
             ];
             let why: Vec<_> = why
@@ -605,19 +645,21 @@ impl State {
         })
     }
 
-    /// Opens a book, or shows its tab. A picture opens its folder there.
+    /// Opens a book, or shows its tab.
     pub fn open(self, path: &Path, behind: bool) {
-        let name = path.file_name().map(|n| n.to_string_lossy().into_owned());
-        let picture = name.filter(|n| archive::is_picture(n) && path.is_file());
-        let (path, at) = match (picture, path.parent()) {
-            (Some(name), Some(folder)) => (folder, Some(name)),
-            _ => (path, None),
-        };
+        self.open_at(path, None, behind)
+    }
+    /// The same, at the page of that name.
+    fn open_at(self, path: &Path, at: Option<String>, behind: bool) {
         let open = self.tabs.with_untracked(|t| t.iter().find(|t| same(&t.path, path)).cloned());
         let id = match open {
             Some(tab) => {
                 match (at, self.reader_of(tab.id)) {
-                    (Some(at), Some(reader)) => reader.go_to_name(&at),
+                    (Some(at), Some(reader)) => {
+                        if !reader.go_to_name(&at) {
+                            return self.reopen(tab, at, behind);
+                        }
+                    }
                     // Opened just now, together with this one.
                     (Some(at), None) => self.tabs.update(|t| {
                         t.iter_mut().filter(|t| t.id == tab.id).for_each(|t| t.at = Some(at.clone()))
@@ -630,15 +672,32 @@ impl State {
                 let id = self.next_id();
                 let tab = Tab { id, path: path.into(), name: library::name(path), at };
                 self.tabs.update(|t| t.push(tab));
-                let record = Record { read: now(), ..self.record(path) };
-                self.set_record(path, record);
-                self.opened.update(|n| *n += 1);
                 id
             }
         };
         if !behind {
             self.active.set(Some(id))
         }
+    }
+    /// Reads the folder of a tab again, for a picture that came into it.
+    fn reopen(self, old: Tab, at: String, behind: bool) {
+        let id = self.next_id();
+        let show = !behind || self.active.get_untracked() == Some(old.id);
+        batch(|| {
+            self.tabs.update(|t| {
+                if let Some(t) = t.iter_mut().find(|t| t.id == old.id) {
+                    *t = Tab { id, at: Some(at), ..old }
+                }
+            });
+            if show {
+                self.active.set(Some(id))
+            }
+        })
+    }
+    /// Remembers how the book on screen is read, and that it is now.
+    pub fn reads(self, path: &Path, rtl: bool, cover_alone: bool) {
+        self.set_record(path, Record { read: now(), rtl, cover_alone });
+        self.opened.update(|n| *n += 1)
     }
     pub fn ask_books(self) {
         let extensions = archive::EXTENSIONS.iter().chain(&archive::PICTURES).copied();
@@ -647,24 +706,31 @@ impl State {
             .filter(FileFilter::new("漫画と画像", extensions))
             .open_files();
         spawn(async move {
-            for path in answer.await.unwrap_or_default() {
-                self.open(&path, false)
-            }
+            self.open_given(answer.await.unwrap_or_default(), false, true).await
         });
     }
     /// Files dropped on the window or given at its start: folders dropped on
     /// the shelf are registered, everything else opens.
     pub fn take(self, paths: Vec<PathBuf>, register: bool) {
-        let (folders, files): (Vec<_>, Vec<_>) =
-            paths.into_iter().partition(|p| register && p.is_dir());
+        if !paths.is_empty() {
+            spawn(self.open_given(paths, register, false));
+        }
+    }
+    async fn open_given(self, paths: Vec<PathBuf>, register: bool, any: bool) {
+        // A network drive may take long to say what they are.
+        let look = move || paths.into_iter().filter_map(|p| Given::of(p, register, any)).collect();
+        let given: Vec<Given> = blocking(look).await.unwrap_or_default();
         batch(|| {
-            self.add_folders(folders);
-            for path in files {
-                let name = path.to_string_lossy();
-                if path.is_dir() || archive::is_archive(&path) || archive::is_picture(&name) {
-                    self.open(&path, false)
+            // The folders first: they bring the shelf in front of the books.
+            let (mut folders, mut books) = (vec![], vec![]);
+            for one in given {
+                match one {
+                    Given::Folder(path) => folders.push(path),
+                    Given::Book(path, at) => books.push((path, at)),
                 }
             }
+            self.add_folders(folders);
+            books.into_iter().for_each(|(path, at)| self.open_at(&path, at, false))
         })
     }
     pub fn close(self, id: u64) {

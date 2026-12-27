@@ -34,18 +34,28 @@ pub fn is_picture(name: &str) -> bool {
     // macOS leaves `__MACOSX/._page.jpg` beside every page.
     !file.starts_with("._") && PICTURES.contains(&extension(name).as_str())
 }
-/// Whether `path` names an archive a book can be read from (of a split RAR,
-/// only its first part).
+/// Whether `path` is named as an archive.
 pub fn is_archive(path: &Path) -> bool {
-    let name = path.to_string_lossy();
-    let ext = extension(&name);
-    if ext == "rar"
-        && let Some((_, part)) = name[..name.len() - 4].to_ascii_lowercase().rsplit_once(".part")
-        && let Ok(n) = part.parse::<u32>()
-    {
-        return n == 1;
-    }
-    EXTENSIONS.contains(&ext.as_str())
+    EXTENSIONS.contains(&extension(&path.to_string_lossy()).as_str())
+}
+/// Whether a book can be read from the archive at `path`: not from a later
+/// part of a split RAR. Reads the file when its name may be such a part's,
+/// which a book of its own may have too.
+pub fn is_book(path: &Path) -> bool {
+    use unrar::VolumeInfo;
+    let name = path.file_name().unwrap_or_default().to_string_lossy().to_lowercase();
+    is_archive(path)
+        && (part(&name).is_none_or(|(_, n)| n.parse() == Ok(1))
+            || matches!(volume(path), Some(VolumeInfo::None | VolumeInfo::First)))
+}
+/// Splits `book.part2.rar`, in lower case, into `book` and `2`.
+pub(super) fn part(name: &str) -> Option<(&str, &str)> {
+    let (base, n) = name.strip_suffix(".rar")?.rsplit_once(".part")?;
+    (!n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())).then_some((base, n))
+}
+/// Where a RAR says it is in a split one. Names alone do not tell.
+pub(super) fn volume(path: &Path) -> Option<unrar::VolumeInfo> {
+    unrar::Archive::new(path).open_for_listing().ok().map(|a| a.volume_info())
 }
 
 /// A file read at positions of their own by several threads at once.
@@ -187,15 +197,41 @@ impl Drop for SpoolHandle {
         self.0.closed.store(true, Ordering::Relaxed)
     }
 }
-/// Removes what earlier versions, or a power cut, left unpacked. A file in
-/// use cannot be deleted, and stays.
+/// Removes what earlier versions, or a power cut, left unpacked, and nothing
+/// that is not named as such. A file in use cannot be deleted, and stays.
 pub fn clear_spools(root: &Path) {
-    for entry in std::fs::read_dir(root).into_iter().flatten().flatten() {
-        let _ = match entry.file_type() {
-            Ok(t) if t.is_dir() => std::fs::remove_dir_all(entry.path()),
-            _ => std::fs::remove_file(entry.path()),
-        };
+    let entries = |dir: &Path| std::fs::read_dir(dir).into_iter().flatten().flatten();
+    let number = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    for entry in entries(root) {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let Ok(kind) = entry.file_type() else { continue };
+        // Folders were "process-count", with a file for each page's number.
+        if kind.is_dir() && name.split_once('-').is_some_and(|(a, b)| number(a) && number(b)) {
+            for page in entries(&entry.path()) {
+                if number(&page.file_name().to_string_lossy()) {
+                    let _ = std::fs::remove_file(page.path());
+                }
+            }
+            // Only an empty one goes.
+            let _ = std::fs::remove_dir(entry.path());
+        }
+        // The names `tempfile` gives.
+        let temporary = |n: &str| n.len() == 6 && n.bytes().all(|b| b.is_ascii_alphanumeric());
+        if kind.is_file() && name.strip_prefix(".tmp").is_some_and(temporary) {
+            let _ = std::fs::remove_file(entry.path());
+        }
     }
+}
+/// A picture's file, unless it is larger than any page.
+fn read_file(path: &Path) -> io::Result<Vec<u8>> {
+    let file = File::open(path)?;
+    let len = file.metadata()?.len();
+    if len > MAX_PAGE {
+        return Err(io::Error::other("page too large"));
+    }
+    let mut bytes = Vec::with_capacity(len as usize);
+    file.take(MAX_PAGE).read_to_end(&mut bytes)?;
+    Ok(bytes)
 }
 
 enum Source {
@@ -370,7 +406,7 @@ impl Book {
     /// unpacked yet on the thread that unpacks it.
     pub fn read(&self, page: usize) -> Result<Vec<u8>, String> {
         match &self.source {
-            Source::Folder(paths) => std::fs::read(&paths[page]).map_err(|e| e.to_string()),
+            Source::Folder(paths) => read_file(&paths[page]).map_err(|e| e.to_string()),
             Source::Zip(index, ..) => self.zip_entry(index[page], MAX_PAGE),
             Source::Rar(path, entries) => {
                 let mut found = None;
@@ -654,8 +690,8 @@ pub mod tests {
         let book = Book::open(dir.path(), dir.path()).unwrap();
         assert_eq!(book.names, ["2.png", "10.PNG"]);
         assert_eq!(book.read(1).unwrap(), b"10.PNG");
-        assert!(is_archive(Path::new("a.CBR")) && is_archive(Path::new("a.part1.rar")));
-        assert!(!is_archive(Path::new("a.part02.rar")) && !is_archive(Path::new("a.txt")));
+        assert!(is_archive(Path::new("a.CBR")) && is_book(Path::new("a.part1.rar")));
+        assert!(!is_book(Path::new("a.part02.rar")) && !is_archive(Path::new("a.txt")));
     }
     #[test]
     fn seven_zip_unpacks_in_the_background_and_cleans_up() {
@@ -688,12 +724,26 @@ pub mod tests {
         panic!("the unpacked pages stayed");
     }
     #[test]
-    fn what_earlier_versions_left_unpacked_goes() {
+    fn a_picture_too_large_for_a_page_is_not_read() {
         let dir = tempfile::tempdir().unwrap();
-        std::fs::create_dir_all(dir.path().join("12-0")).unwrap();
-        std::fs::write(dir.path().join("12-0/3"), "page").unwrap();
+        File::create(dir.path().join("1.bmp")).unwrap().set_len(MAX_PAGE + 1).unwrap();
+        let book = Book::open(dir.path(), dir.path()).unwrap();
+        assert_eq!(book.read(0).unwrap_err(), "page too large");
+        assert_eq!(book.size(0), None);
+    }
+    #[test]
+    fn what_earlier_versions_left_unpacked_goes_and_nothing_else() {
+        let dir = tempfile::tempdir().unwrap();
+        let at = |p: &str| dir.path().join(p);
+        for p in ["12-0/3", ".tmpAb12Cd", "13-0/4", "13-0/notes.txt", "work/3", "2024-夏/1", "a.txt"] {
+            std::fs::create_dir_all(at(p).parent().unwrap()).unwrap();
+            std::fs::write(at(p), "x").unwrap();
+        }
         clear_spools(dir.path());
-        assert!(std::fs::read_dir(dir.path()).unwrap().next().is_none());
+        assert!(!at("12-0").exists() && !at(".tmpAb12Cd").exists() && !at("13-0/4").exists());
+        for p in ["13-0/notes.txt", "work/3", "2024-夏/1", "a.txt"] {
+            assert!(at(p).exists(), "{p}")
+        }
     }
     #[test]
     fn a_zip_with_a_password_says_so() {

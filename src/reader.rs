@@ -5,7 +5,6 @@
 use crate::data::library::Item;
 use crate::data::archive::Book;
 use crate::data::loader::{self, News, Want};
-use crate::data::store::Record;
 use crate::data::spread::{Place, Size as PageSize, Spread, pair, place};
 use crate::keys::Action;
 use crate::state::{State, Tab};
@@ -174,24 +173,32 @@ impl Reader {
         self.turn(if left == self.rtl.get_untracked() { 1 } else { -1 })
     }
     pub fn first(self) {
+        self.at.replace(None);
         self.show(0)
     }
     pub fn last(self) {
+        // Also before the pages are known: the later wish counts.
+        self.at.replace(None);
         self.show(usize::MAX);
         self.ending.replace(true);
     }
-    /// Shows a page by its name, as soon as the names are known.
-    pub fn go_to_name(self, name: &str) {
+    /// Shows a page by its name, as soon as the names are known. False when
+    /// the book as it was opened has none of that name.
+    pub fn go_to_name(self, name: &str) -> bool {
+        if self.phase.with_untracked(|p| matches!(p, Phase::Failed(_))) {
+            return false;
+        }
         if self.names.with_untracked(|n| n.is_empty()) {
             self.at.replace(Some(name.into()));
-            return;
+            return true;
         }
-        self.names.with_untracked(|n| {
-            if let Some(page) = n.iter().position(|n| n == name) {
-                self.ending.replace(false);
-                self.page.set(page)
-            }
-        })
+        let name = name.to_lowercase();
+        let page = self.names.with_untracked(|n| n.iter().position(|n| n.to_lowercase() == name));
+        if let Some(page) = page {
+            self.ending.replace(false);
+            self.page.set(page)
+        }
+        page.is_some()
     }
     pub fn flip_direction(self) {
         self.set_rtl(!self.rtl.get_untracked())
@@ -239,7 +246,7 @@ impl Reader {
                 self.page.update(|p| *p = (*p).min(last));
                 self.book.replace(Some(book));
                 if let Some(at) = self.at.replace(None) {
-                    self.go_to_name(&at)
+                    self.go_to_name(&at);
                 }
             }
             News::Sizes(sizes, all) => {
@@ -354,8 +361,7 @@ impl Reader {
         let (rtl, cover_alone) = (self.rtl.get(), self.cover_alone.get());
         untracked(|| {
             let path = self.tab.with(|t| t.path.clone());
-            let read = self.state.record(&path).read;
-            self.state.set_record(&path, Record { read, rtl, cover_alone })
+            self.state.reads(&path, rtl, cover_alone)
         })
     }
 }

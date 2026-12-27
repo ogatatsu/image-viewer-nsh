@@ -1,8 +1,9 @@
 //! Taking books off the disk: into the Recycle Bin or not at all.
-use super::archive;
+use super::archive::{self, volume};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 /// What goes when a book is deleted.
 #[derive(Debug, Clone, PartialEq)]
@@ -13,8 +14,24 @@ pub struct Plan {
     pub is_folder: bool,
     /// The book is a folder that stays, for what else is in it.
     pub keeps_folder: bool,
+    /// What the files were, to tell others put in their place since.
+    seen: HashMap<PathBuf, Stamp>,
+}
+/// Its length and when it was changed and made.
+type Stamp = (u64, Option<SystemTime>, Option<SystemTime>);
+fn stamp(file: &Path) -> Option<Stamp> {
+    let meta = std::fs::metadata(file).ok()?;
+    Some((meta.len(), meta.modified().ok(), meta.created().ok()))
 }
 impl Plan {
+    fn new(book: &Path, files: Vec<PathBuf>, is_folder: bool, keeps_folder: bool) -> Self {
+        let seen = files.iter().filter_map(|f| Some((f.clone(), stamp(f)?))).collect();
+        Self { book: book.into(), files, is_folder, keeps_folder, seen }
+    }
+    /// Whether a file is not the one that was asked about.
+    fn is_changed(&self) -> bool {
+        self.files.iter().any(|f| stamp(f).is_some_and(|now| self.seen.get(f) != Some(&now)))
+    }
     /// How many pictures go, of a folder.
     pub fn pictures(&self) -> Option<usize> {
         self.is_folder.then_some(self.files.len())
@@ -40,6 +57,8 @@ pub enum Failure {
     NoBin,
     /// Its drive is not connected.
     Away,
+    /// Its files were replaced after the question.
+    Changed,
     Other,
 }
 
@@ -61,7 +80,7 @@ fn is_litter(name: &str) -> bool {
 /// books, or the whole library, may be under it.
 pub fn plan(book: &Path, registered: &[PathBuf]) -> Plan {
     if !book.is_dir() {
-        return Plan { book: book.into(), files: volumes(book), is_folder: false, keeps_folder: false };
+        return Plan::new(book, volumes(book), false, false);
     }
     let mut only_pictures = !registered.iter().any(|r| lower(r) == lower(book));
     let mut files = vec![];
@@ -83,12 +102,7 @@ pub fn plan(book: &Path, registered: &[PathBuf]) -> Plan {
             }
         }
     }
-    Plan { book: book.into(), files, is_folder: true, keeps_folder: !only_pictures }
-}
-/// Where a RAR says it is in a split one. Names alone do not tell: books of
-/// their own may be called "part1" and "part2".
-fn volume(path: &Path) -> Option<unrar::VolumeInfo> {
-    unrar::Archive::new(path).open_for_listing().ok().map(|a| a.volume_info())
+    Plan::new(book, files, true, !only_pictures)
 }
 /// The files of an archive: a split RAR has more than the one it shows as.
 pub(super) fn volumes(book: &Path) -> Vec<PathBuf> {
@@ -99,27 +113,42 @@ pub(super) fn volumes(book: &Path) -> Vec<PathBuf> {
     if volume(book).is_none_or(|v| v == unrar::VolumeInfo::None) {
         return files;
     }
-    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
-    let parts = stem.rsplit_once(".part").filter(|(_, n)| digits(n)).map(|(base, _)| base);
-    let belongs = |other: &str| match parts {
-        Some(base) => other
-            .strip_prefix(base)
-            .and_then(|r| r.strip_prefix(".part"))
-            .and_then(|r| r.strip_suffix(".rar"))
-            .is_some_and(digits),
+    let entries = book.parent().and_then(|p| std::fs::read_dir(p).ok()).into_iter().flatten().flatten();
+    let others: Vec<(String, PathBuf)> =
+        entries.filter_map(|e| Some((name(&e.path())?, e.path()))).filter(|(n, _)| *n != first).collect();
+    let belongs: Box<dyn Fn(&str) -> bool> = match archive::part(&first) {
+        Some((base, own)) => {
+            // A later part opened by itself is all that was asked about.
+            if own.parse() != Ok(1) {
+                return files;
+            }
+            // part1, part2 … part10 are one set, part01, part02 … part10
+            // another: their first numbers' lengths tell them apart. A part
+            // that may be either's stays.
+            let of = |n: &str, width: usize| n.len() == width || n.len() > width && !n.starts_with('0');
+            let number = move |n: &str| {
+                archive::part(n).filter(|(b, _)| *b == base).map(|(_, n)| n.to_owned())
+            };
+            let rivals: Vec<usize> = others
+                .iter()
+                .filter_map(|(n, _)| number(n))
+                .filter(|n| !of(n, own.len()))
+                .map(|n| n.len())
+                .collect();
+            Box::new(move |n| {
+                number(n).is_some_and(|n| of(&n, own.len()) && !rivals.iter().any(|r| of(&n, *r)))
+            })
+        }
         // The older names: book.rar, book.r00, book.r01 …
-        None => other
-            .strip_prefix(stem)
-            .and_then(|r| r.strip_prefix(".r"))
-            .is_some_and(|n| n.len() == 2 && digits(n)),
+        None => Box::new(|n| {
+            n.strip_prefix(stem)
+                .and_then(|r| r.strip_prefix(".r"))
+                .is_some_and(|n| n.len() == 2 && n.bytes().all(|b| b.is_ascii_digit()))
+        }),
     };
-    for entry in book.parent().and_then(|p| std::fs::read_dir(p).ok()).into_iter().flatten().flatten() {
-        let path = entry.path();
-        if name(&path).is_some_and(|n| n != first && belongs(&n))
-            && path.is_file()
-            && volume(&path) == Some(unrar::VolumeInfo::Subsequent)
-        {
-            files.push(path)
+    for (name, path) in &others {
+        if belongs(name) && path.is_file() && volume(path) == Some(unrar::VolumeInfo::Subsequent) {
+            files.push(path.clone())
         }
     }
     files
@@ -154,6 +183,9 @@ fn one(plan: &Plan) -> Result<(), Failure> {
     // A page of it may still be being read.
     for wait in [0, 300, 1000] {
         std::thread::sleep(Duration::from_millis(wait));
+        if plan.is_changed() {
+            return Err(Failure::Changed);
+        }
         let mut left = plan.targets();
         let mut unknown = None;
         left.retain(|f| is_there(f).unwrap_or_else(|e| {
@@ -316,7 +348,7 @@ mod shell {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
     fn names(plan: &Plan) -> Vec<String> {
         let mut names: Vec<_> =
@@ -356,7 +388,7 @@ mod tests {
         assert_eq!(asked.targets(), [dir.path().join("a/1.jpg")]);
     }
     /// A RAR of nothing but its main header, which says the part it is.
-    fn rar(part: Option<u8>) -> Vec<u8> {
+    pub fn rar(part: Option<u8>) -> Vec<u8> {
         let mut head = vec![1, 0];
         match part {
             None => head.push(0),
@@ -382,6 +414,36 @@ mod tests {
         let gone = tempfile::tempdir().unwrap().path().join("gone.zip");
         let plans = vec![plan(&away.join("a/b.zip"), &[]), plan(&gone, &[])];
         assert_eq!(recycle(plans), [Err(Failure::Away), Ok(())]);
+    }
+    #[test]
+    fn what_was_put_in_a_file_s_place_is_not_deleted() {
+        let dir = tempfile::tempdir().unwrap();
+        let at = |p: &str| dir.path().join(p);
+        std::fs::create_dir(at("a")).unwrap();
+        for p in ["a/1.jpg", "a/2.jpg", "b.zip", "c.zip"] {
+            std::fs::write(at(p), "old").unwrap();
+        }
+        let plans = ["a", "b.zip", "c.zip"].map(|p| plan(&at(p), &[]));
+        std::fs::write(at("a/2.jpg"), "new picture").unwrap();
+        std::fs::write(at("b.zip"), "new book").unwrap();
+        std::fs::remove_file(at("c.zip")).unwrap();
+        assert_eq!(recycle(plans.into()), [Err(Failure::Changed), Err(Failure::Changed), Ok(())]);
+        assert!(at("a/1.jpg").exists() && at("a/2.jpg").exists() && at("b.zip").exists());
+    }
+    #[test]
+    fn two_split_archives_of_one_name_stay_apart() {
+        let dir = tempfile::tempdir().unwrap();
+        for (name, part) in [
+            ("x.part1.rar", 0), ("x.part2.rar", 1), ("x.part01.rar", 0), ("x.part02.rar", 1),
+            // Of either.
+            ("x.part10.rar", 9),
+        ] {
+            std::fs::write(dir.path().join(name), rar(Some(part))).unwrap();
+        }
+        let of = |n: &str| names(&plan(&dir.path().join(n), &[]));
+        assert_eq!(of("x.part1.rar"), ["x.part1.rar", "x.part2.rar"]);
+        assert_eq!(of("x.part01.rar"), ["x.part01.rar", "x.part02.rar"]);
+        assert_eq!(of("x.part2.rar"), ["x.part2.rar"]);
     }
     #[test]
     fn a_split_archive_goes_with_its_parts() {
