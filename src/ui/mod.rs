@@ -1,11 +1,14 @@
 //! The app's styled controls over `nsh/base`. Screens compose these and
 //! never set colors, radii or fonts themselves.
+mod title;
 use nsh_base::{
     ButtonElement, ContextMenuElement, SliderValue, button, context_menu, menu_item, menu_separator, radio, radio_group, slider, theme,
 };
 use nsh_core::element::{AdaptiveColor, ImageSrc, StyleRefinement};
 use nsh_core::geometry::Axis;
 use nsh_core::prelude::*;
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::rc::Rc;
 
 /// The one size scale (DESIGN.md).
@@ -22,10 +25,19 @@ pub mod size {
     pub const EMPTY_ICON: f32 = 40.;
     /// The strip of tabs, and the reader's bar.
     pub const BAR: f32 = 40.;
+    /// Before the first tab.
+    pub const INSET_STRIP: f32 = 4.;
     pub const SIDEBAR: f32 = 208.;
     pub const SEARCH: f32 = 240.;
     pub const TAB: f32 = 200.;
-    pub const TAB_MIN: f32 = 56.;
+    /// Room for the end of its name, which tells volumes apart.
+    pub const TAB_MIN: f32 = 144.;
+    /// What a tab has beside its name: insets, gaps, icon and close button.
+    pub const TAB_REST: f32 = 68.;
+    /// The one shelf's tab, which cannot be closed.
+    pub const TAB_HOME: f32 = 80.;
+    /// How far tabs fade out where the strip has more of them.
+    pub const TAB_FADE: f32 = 24.;
     pub const INSET: f32 = 12.;
     pub const RING: f32 = 2.;
     pub const MENU: f32 = 180.;
@@ -166,6 +178,30 @@ pub fn caption(label: impl IntoReactive<SharedString>) -> Text {
         .text_size(px(SMALL))
         .line_height(px(LINE))
         .text_color(|| theme().muted_foreground)
+}
+/// A name on `lines` lines of `width`. Where it is too long the cut leaves
+/// its volume, or its end if it has none.
+fn name_text(
+    name: impl Fn() -> SharedString + 'static,
+    width: impl Fn() -> f32 + 'static,
+    lines: u32,
+) -> Text {
+    body(move || -> SharedString {
+        title::fit(name().as_str(), width(), lines as usize, char_width).into()
+    })
+    .number_of_lines(lines)
+    .text_overflow(nsh_core::EllipsizeMode::Middle)
+}
+/// How wide a character of the body text is.
+fn char_width(c: char) -> f32 {
+    thread_local! {
+        static KNOWN: RefCell<HashMap<char, f32>> = RefCell::default();
+    }
+    KNOWN.with(|k| {
+        *k.borrow_mut().entry(c).or_insert_with(|| {
+            nsh_core::element::measure_text(&format!("{TEXT}px system-ui"), c.encode_utf8(&mut [0; 4])).0
+        })
+    })
 }
 pub fn heading(label: impl IntoReactive<SharedString>) -> Text {
     text(label)
@@ -684,7 +720,7 @@ pub fn cover(c: Cover, handle: &ElementRef) -> View {
             view()
                 .h(px(CELL_TEXT))
                 .w_full()
-                .child(body(move || title()).number_of_lines(2u32)),
+                .child(name_text(move || title(), move || width.get(), 2)),
         )
 }
 
@@ -772,16 +808,20 @@ fn choice(chosen: Rc<dyn Fn() -> Option<bool>>) -> View {
 }
 
 /// A tab of the strip. It takes the strip's whole height, so that the pointer
-/// finds it at the very top of the screen; what is drawn is inside. `close` is `None` for one that stays.
+/// finds it at the very top of the screen; what is drawn is inside. `close` is
+/// `None` for one that stays. The strip says how wide it is.
 pub fn strip_tab(
     glyph: Glyph,
     name: String,
     selected: impl Fn() -> bool + Copy + 'static,
     press: impl Fn() + 'static,
     close: Option<Rc<dyn Fn()>>,
+    width: impl Fn() -> f32 + Clone + 'static,
 ) -> impl IntoElement {
     let tipped: SharedString = name.clone().into();
+    let shown = tipped.clone();
     let fixed = close.is_none();
+    let room = width.clone();
     let middle = close.clone();
     let spoken = if fixed { "" } else { "Ctrl+W で閉じます" };
     let pill = view()
@@ -803,8 +843,8 @@ pub fn strip_tab(
         .group_active(|s| s.bg(pressed_bg))
         .group_focus_visible(ring)
         .child(quiet_icon(glyph))
-        .child(body(name.clone()).flex_1().min_w_0().truncate());
-    let mut t = nsh_base::tab()
+        .child(name_text(move || shown.clone(), move || room() - TAB_REST, 1).flex_1().min_w_0());
+    let t = nsh_base::tab()
         .selected(selected)
         .group()
         .accessibility_label(name)
@@ -817,13 +857,10 @@ pub fn strip_tab(
             }
         })
         .h(px(BAR))
+        .flex_none()
+        .w(move || px(width()))
         .px(px(2.))
         .justify_center();
-    t = if fixed {
-        t.flex_none()
-    } else {
-        t.w(px(TAB)).flex_shrink(1.).min_w(px(TAB_MIN)).max_w(px(TAB))
-    };
     match close {
         None => t.child(pill),
         Some(close) => t.child(pill.child(

@@ -575,3 +575,54 @@ fn a_menu_deletes_one_book() -> Test {
     assert!(!library.path().join("一冊目.zip").exists());
     Ok(())
 }
+
+#[test]
+fn many_tabs_scroll_and_leave_the_buttons_alone() -> Test {
+    let library = tempfile::tempdir().unwrap();
+    for i in 1..=10 {
+        zip(&library.path().join(format!("第{i:02}巻.zip")), &[(70, 100)]);
+    }
+    let mut app = shelf_of(library.path(), "label:第01巻")?;
+    let bounds = |app: &Headless, what: &str| {
+        app.screen().layout(what).unwrap().unwrap_or_else(|| panic!("{what}")).bounds
+    };
+    let ends = |b: nsh_engine::Bounds<Points>| b.origin.x.0 + b.size.width.0;
+    for i in 1..=10 {
+        open(&mut app, &format!("id:shelf >> label:第{i:02}巻"))?;
+        app.wait_for("1 / 1")?;
+        app.wait(Duration::from_millis(500))?;
+        // The tabs stop short of the buttons, and the one shown is in view.
+        let (tabs, plus) = (bounds(&app, "id:tabs"), bounds(&app, "label:新しい本棚タブ"));
+        assert!(ends(tabs) <= plus.origin.x.0 + 0.5, "{i}: {tabs:?} {plus:?}");
+        let tab = bounds(&app, &format!("id:tabs >> label:第{i:02}巻"));
+        assert!(tab.size.width.0 >= 144., "{i}: {tab:?}");
+        assert!(
+            tab.origin.x.0 >= tabs.origin.x.0 - 0.5 && ends(tab) <= ends(tabs) + 0.5,
+            "{i}: {tab:?} {tabs:?}"
+        );
+        app.press_key("ctrl+tab")?;
+        app.wait_for("id:shelf")?;
+        app.wait(Duration::from_millis(500))?;
+        // Around the end is the shelf, back at the start.
+        let shelf = bounds(&app, "id:tabs >> label:本棚");
+        assert!((shelf.origin.x.0 - tabs.origin.x.0).abs() <= 0.5, "{i}: {shelf:?}");
+    }
+    Ok(())
+}
+#[test]
+fn a_folder_that_cannot_be_reached_says_so_until_it_is_back() -> Test {
+    let dir = tempfile::tempdir().unwrap();
+    let (drive, away) = (dir.path().join("漫画"), dir.path().join("外した"));
+    std::fs::create_dir(&drive).unwrap();
+    let mut app = shelf_of(&drive, "本がありません")?;
+    std::fs::rename(&drive, &away).unwrap();
+    app.press("label:再読み込み")?;
+    app.wait_for("フォルダに接続できません")?;
+    app.press("すべて")?;
+    app.wait_for("フォルダに接続できません")?;
+    // Back again, with a book.
+    zip(&away.join("本 1.zip"), &[(70, 100)]);
+    std::fs::rename(&away, &drive).unwrap();
+    app.press("text:再読み込み")?;
+    app.wait_for("label:本 1")
+}

@@ -19,6 +19,11 @@ choice, and is as it was left when it shows again.
   button to 0.97 and deepens a row. Keyboard focus is a 2 point ring.
 - A tab takes the strip's whole height, though its fill is 28 points: the top
   edge of the screen is the easiest place to hit.
+- Tabs share the strip from 200 down to 144 points each. Past that they scroll,
+  by the wheel too, and fade out over 24 points where there are more. The
+  buttons and 40 points to drag by always keep their room, and the tab shown
+  is always in view.
+- A long title is cut around its volume (`ui::title`), which always shows.
 - Icon-only buttons have a name, and a tip with their shortcut.
 
 ## Shelf
@@ -62,6 +67,7 @@ strip takes the window out of full screen and goes on moving it.
   swaps at once.
 - Full screen chrome: the strip and the bar slide 40 points over 180 ms
   ease-out; instant under reduced motion.
+- Tabs: the strip scrolls to the tab shown; at once under reduced motion.
 - Opening a book: a spinner, only after 200 ms.
 - Scanning: the refresh icon spins; under reduced motion only its label
   changes.

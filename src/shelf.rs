@@ -392,6 +392,15 @@ fn books(h: Shelf) -> View {
         })
         .child(when(move || count() > 0, move || dynamic(grid)).otherwise(move || nothing(h)))
 }
+/// Whether the shelf may be empty only because a folder cannot be reached.
+fn unplugged(h: Shelf) -> bool {
+    let s = h.state;
+    s.missing.with(|m| match h.place.get() {
+        Place::Folder(f) => m.contains(&f),
+        Place::All => !m.is_empty(),
+        Place::Favorites => !m.is_empty() && s.favorites.with(|f| !f.is_empty()),
+    })
+}
 /// Why the shelf is empty, and what to do about it.
 fn nothing(h: Shelf) -> impl IntoElement {
     let s = h.state;
@@ -420,6 +429,20 @@ fn nothing(h: Shelf) -> impl IntoElement {
                 move || SharedString::from(format!("「{}」を含む本はありません。", h.query.get().trim())),
                 vec![
                     ui::text_button("検索を消す", None, false, move || h.query.set(String::new()))
+                        .into_element(),
+                ],
+            )
+        } else if unplugged(h) {
+            ui::empty(
+                Glyph::Alert,
+                if h.place.with(|p| *p == Place::Favorites) {
+                    "お気に入りの本を表示できません"
+                } else {
+                    "フォルダに接続できません"
+                },
+                "ドライブが接続されていないか、フォルダが移動された可能性があります。接続してから、もう一度読み込んでください。",
+                vec![
+                    ui::text_button("再読み込み", Some(Glyph::Refresh), false, move || s.rescan())
                         .into_element(),
                 ],
             )

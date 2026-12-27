@@ -12,7 +12,8 @@ mod ui;
 use nsh_core::desktop::{
     QuitMode, TitleBarOptions, TitleBarStyle, WindowAttributes, WindowMode,
 };
-use nsh_core::element::FileDropEvent;
+use nsh_core::FadingEdge;
+use nsh_core::element::{FileDropEvent, ScrollEvent};
 use nsh_core::element::desktop::{
     WindowRef, current_window, launch, set_quit_mode, window,
 };
@@ -23,6 +24,7 @@ use tab::Shelf;
 use std::path::{Path, PathBuf};
 use std::cell::Cell;
 use std::rc::Rc;
+use std::time::Duration;
 use ui::{Glyph, Tool, size};
 
 #[native_module("image-viewer-nsh/native")]
@@ -146,11 +148,64 @@ fn content(s: State) -> impl IntoElement {
         .child(ui::drop_wash(move || dragged.get(), "ドロップして開く"))
 }
 
+/// The least of the strip that stays free to drag the window by.
+const GRIP: f32 = 40.;
+
 /// The tabs, in the window's title bar.
 fn strip(s: State) -> View {
     let window = current_window();
+    let whole = signal(0f32);
+    // What the two buttons, the grip and the window's own buttons leave.
+    let room = computed({
+        let window = window.clone();
+        move || {
+            let rest = size::INSET_STRIP + 2. * size::CONTROL + GRIP;
+            (whole.get() - rest - window.title_bar().right.0).max(0.)
+        }
+    });
+    let alone = computed(move || s.shelves.with(|s| s.len() < 2));
+    let count = computed(move || s.shelves.with(|s| s.len()) + s.tabs.with(|t| t.len()));
+    let home = move || if alone.get() { size::TAB_HOME } else { 0. };
+    // The tabs that can be closed share the room, down to a width that
+    // still tells them apart. Past that the strip scrolls.
+    let each_width = computed(move || {
+        let n = (count.get() - usize::from(alone.get())).max(1) as f32;
+        ((room.get() - home()) / n).floor().clamp(size::TAB_MIN, size::TAB)
+    });
+    let all = computed(move || {
+        home() + (count.get() - usize::from(alone.get())) as f32 * each_width.get()
+    });
+    let (view_ref, offset) = (element_ref(), signal(0f32));
+    // The tab shown is in view, whatever chose it.
+    effect(move || {
+        let books = s.shelves.with(|s| s.len());
+        let at = match s.active.get() {
+            Some(id) => s.tabs.with(|t| t.iter().position(|t| t.id == id)).map(|i| books + i),
+            None => s.shelves.with(|h| h.iter().position(|h| h.id == s.shelf.get())),
+        };
+        let (Some(at), wide, room, all) = (at, each_width.get(), room.get(), all.get()) else {
+            return;
+        };
+        let first = if alone.get() { home() } else { wide };
+        let (start, end) = match at {
+            0 => (0., first),
+            _ => (first + (at - 1) as f32 * wide, first + at as f32 * wide),
+        };
+        // Once the strip is laid out with the tab in it.
+        drop(set_timeout(Duration::ZERO, move || {
+            let from = offset.get_untracked();
+            let last = (all - room).max(0.);
+            // Clear of the fade, where there is more beyond.
+            let to = from
+                .max(end + size::TAB_FADE - room)
+                .min(start - size::TAB_FADE)
+                .clamp(0., last);
+            if (to - from).abs() > 0.5 {
+                view_ref.scroll_to(point(px(to), px(0.)), !reduce_motion())
+            }
+        }))
+    });
     let shelf = move |h: Shelf| {
-        let alone = computed(move || s.shelves.with(|s| s.len() < 2));
         let name = computed(move || h.name());
         dynamic(move || {
             let close = (!alone.get()).then(|| Rc::new(move || s.close_shelf(h.id)) as Rc<dyn Fn()>);
@@ -160,6 +215,7 @@ fn strip(s: State) -> View {
                 move || h.showing(),
                 move || s.show_shelf(h.id),
                 close,
+                move || if alone.get() { size::TAB_HOME } else { each_width.get() },
             )
         })
     };
@@ -170,6 +226,7 @@ fn strip(s: State) -> View {
             move || s.active.get() == Some(t.id),
             move || s.active.set(Some(t.id)),
             Some(Rc::new(move || s.close(t.id))),
+            move || each_width.get(),
         )
     };
     view()
@@ -180,7 +237,8 @@ fn strip(s: State) -> View {
         .h(px(size::BAR))
         .flex_row()
         .items_center()
-        .pl(px(4.))
+        .pl(px(size::INSET_STRIP))
+        .on_layout(move |b: &Bounds<Points>| whole.set(b.size.width.0))
         .bg(|| nsh_base::theme().background)
         .border_b_1()
         .border_color(|| nsh_base::theme().border)
@@ -190,14 +248,26 @@ fn strip(s: State) -> View {
         .ease_out()
         .window_drag(move || !s.full())
         .child(
-            nsh_base::tabs()
-                .orientation(nsh_core::geometry::Axis::Horizontal)
-                .accessibility_label("タブ")
-                .flex_row()
-                .flex_shrink(1.)
-                .min_w_0()
-                .child(each(s.shelves, |h: &Shelf| h.id, move |h, _| shelf(h.get_untracked())))
-                .child(each(s.tabs, |t: &Tab| t.id, move |t, _| book(t.get_untracked()))),
+            scroll()
+                .horizontal()
+                .scrollbar(false)
+                .fading_edge_length(|| FadingEdge::both(px(size::TAB_FADE)))
+                .test_id("tabs")
+                .element_ref(&view_ref)
+                .on_scroll(move |e: &ScrollEvent| offset.set(e.offset.x.0))
+                .flex_none()
+                .h_full()
+                .w(move || px(all.get().min(room.get())))
+                .child(
+                    nsh_base::tabs()
+                        .orientation(nsh_core::geometry::Axis::Horizontal)
+                        .accessibility_label("タブ")
+                        .flex_row()
+                        .child(each(s.shelves, |h: &Shelf| h.id, move |h, _| {
+                            shelf(h.get_untracked())
+                        }))
+                        .child(each(s.tabs, |t: &Tab| t.id, move |t, _| book(t.get_untracked()))),
+                ),
         )
         .child(ui::tool(Tool::new("新しい本棚タブ", "Ctrl+T", Glyph::Plus), move || {
             s.open_shelf(Place::All)
@@ -247,7 +317,7 @@ fn grip(s: State) -> View {
     view()
         .test_id("grip")
         .flex_1()
-        .min_w(px(40.))
+        .min_w(px(GRIP))
         .h_full()
         // A quick drag is out of the strip by the next event.
         .on_mouse_leave({
