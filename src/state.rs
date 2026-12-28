@@ -1,7 +1,7 @@
 //! What the window shows and what is remembered, shared by its screens.
 use crate::data::library::{self, Item};
 use crate::data::loader::Loader;
-use crate::data::store::{self, Favorites, Paths, Record, Reading, Settings, Turns};
+use crate::data::store::{self, Favorites, Paths, Record, Reading, Settings, Trouble, Turns};
 use crate::data::thumbs::{self, Thumbs};
 use crate::data::trash::{self, Failure, Plan};
 use crate::data::archive;
@@ -38,6 +38,8 @@ struct Kept {
     /// Files that are there but could not be read: this run does not write
     /// them, or it would replace what they hold with next to nothing.
     unread: Vec<PathBuf>,
+    /// Files whose contents made no sense, and where they are kept.
+    broken: Vec<(PathBuf, PathBuf)>,
     loader: Loader,
     thumbs: Thumbs,
     readers: HashMap<u64, Reader>,
@@ -116,12 +118,23 @@ fn dirs() -> (Paths, Option<tempfile::TempDir>) {
     (Paths { cache: data.join("cache"), data }, Some(temp))
 }
 
-/// What was read, or the default with its file noted as `unread`.
-fn known<T: Default>(read: std::io::Result<T>, file: PathBuf, unread: &mut Vec<PathBuf>) -> T {
-    read.unwrap_or_else(|_| {
-        unread.push(file);
-        T::default()
-    })
+/// What the files that could not be made out are.
+#[derive(Default)]
+struct Troubles {
+    unread: Vec<PathBuf>,
+    broken: Vec<(PathBuf, PathBuf)>,
+}
+impl Troubles {
+    /// What the file says, or the default with its trouble noted.
+    fn load<T: serde::de::DeserializeOwned + Default>(&mut self, file: PathBuf) -> T {
+        store::load(&file).unwrap_or_else(|trouble| {
+            match trouble {
+                Trouble::Held => self.unread.push(file),
+                Trouble::Broken(aside) => self.broken.push((file, aside)),
+            }
+            T::default()
+        })
+    }
 }
 
 /// What a path given to the app is.
@@ -219,10 +232,11 @@ impl State {
         let (deletes, to_delete) = async_channel::unbounded::<(Vec<Item>, Option<u64>)>();
         // Earlier versions kept how far a book was read: that is not to stay.
         let old = std::fs::read_to_string(paths.reading()).is_ok_and(|r| r.contains("\"pages\""));
-        let mut unread = vec![];
-        let settings = known(store::load(&paths.settings()), paths.settings(), &mut unread);
-        let reading = known(store::load(&paths.reading()), paths.reading(), &mut unread);
-        let favorites = known(store::load(&paths.favorites()), paths.favorites(), &mut unread);
+        let mut troubles = Troubles::default();
+        let settings = troubles.load(paths.settings());
+        let reading = troubles.load(paths.reading());
+        let favorites = troubles.load(paths.favorites());
+        let Troubles { unread, broken } = troubles;
         let settings = signal(settings);
         let s = Self {
             settings,
@@ -246,6 +260,7 @@ impl State {
             kept: stored(Kept {
                 paths,
                 unread,
+                broken,
                 loader: Loader::new(),
                 thumbs: Thumbs::new(covers_in),
                 readers: HashMap::new(),
@@ -406,6 +421,17 @@ impl State {
     fn no_settings(self) -> bool {
         self.kept.with(|k| k.unread.contains(&k.paths.settings()))
     }
+    /// What was lost to broken files, in words, and where these are kept.
+    pub fn broken(self) -> Vec<(&'static str, PathBuf)> {
+        self.kept.with(|k| {
+            let name = |file: &PathBuf| match file {
+                f if *f == k.paths.settings() => "登録したフォルダと設定",
+                f if *f == k.paths.favorites() => "お気に入り",
+                _ => "本ごとの読み方と、最後に読んだ日時",
+            };
+            k.broken.iter().map(|(file, aside)| (name(file), aside.clone())).collect()
+        })
+    }
     pub fn rescan(self) {
         let no_settings = self.no_settings();
         let folders = self.settings.with_untracked(|s| s.folders.clone());
@@ -418,11 +444,15 @@ impl State {
             let (mut items, mut missing) = (vec![], vec![]);
             for folder in &folders {
                 // What a drive that is not connected had stays on the shelf.
+                // So does what was in a folder that could not be read.
                 let found = library::scan(folder).unwrap_or_else(|| {
                     missing.push(folder.clone());
-                    old.iter().filter(|i| i.path.starts_with(folder)).cloned().collect()
+                    library::Found { items: vec![], unread: vec![folder.clone()] }
                 });
-                items.extend(found.into_iter().filter(|i| seen.insert(i.path.clone())));
+                let kept = old.iter().filter(|i| found.unread.iter().any(|u| i.path.starts_with(u)));
+                items.extend(
+                    found.items.into_iter().chain(kept.cloned()).filter(|i| seen.insert(i.path.clone())),
+                );
             }
             // The folders of these are not known now: they stay as they were.
             if no_settings {
@@ -440,8 +470,14 @@ impl State {
         }
         let (paths, latest, keeping) =
             self.kept.with(|k| (k.paths.clone(), k.scan.clone(), k.keeping.clone()));
+        // The folders lost with broken settings are registered again one by
+        // one: the thumbnails of all are still good.
+        let lost = self.kept.with(|k| k.broken.iter().any(|(file, _)| *file == k.paths.settings()));
         let work = move || {
             store::save(&paths.shelf(), &items);
+            if lost {
+                return;
+            }
             let used: HashSet<_> = items.iter().map(|i| thumbs::file(&paths.thumbs(), i)).collect();
             for entry in std::fs::read_dir(paths.thumbs()).into_iter().flatten().flatten() {
                 // Another scan may find books that these are not all of.
@@ -554,6 +590,20 @@ impl State {
         let paths: Vec<_> = books.iter().map(|b| b.path.clone()).collect();
         let look = move || paths.iter().map(|p| trash::plan(p, &registered)).collect::<Vec<_>>();
         let Ok(plans) = blocking(look).await else { return };
+        // A folder whose pictures are gone, or that never had any.
+        let (books, plans): (Vec<_>, Vec<_>) =
+            books.into_iter().zip(plans).filter(|(_, p)| !p.files.is_empty()).unzip();
+        if books.is_empty() {
+            self.rescan();
+            let _ = nsh_base::alert_dialog()
+                .title("削除できる画像がありません")
+                .description("フォルダに画像がないか、フォルダを読み取れません。ファイルは何も移していません。")
+                .cancel("ok", "閉じる")
+                .close_on_escape(true)
+                .show()
+                .await;
+            return;
+        }
         let title = match &books[..] {
             // One picture opened by itself is its whole folder too.
             [one] if let Some(n) = plans[0].pictures() => {

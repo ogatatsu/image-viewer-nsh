@@ -139,7 +139,10 @@ impl Spool {
         });
         let own = spool.clone();
         std::thread::Builder::new().name("unpack".into()).spawn(move || {
-            let result = unpack(&own);
+            // One that panics on a broken archive must not leave the readers
+            // waiting for pages that never come.
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unpack(&own)))
+                .unwrap_or_else(|_| Err("broken archive".into()));
             let why = result.err().unwrap_or_else(|| "missing in the archive".into());
             for page in own.state.lock().unwrap().iter_mut().filter(|p| p.is_none()) {
                 *page = Some(Err(why.clone()));
@@ -732,6 +735,19 @@ pub mod tests {
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
         panic!("the unpacked pages stayed");
+    }
+    #[test]
+    fn an_unpacking_that_panics_ends_the_wait_for_its_pages() {
+        let dir = tempfile::tempdir().unwrap();
+        let spool = Spool::start(2, dir.path(), |spool| {
+            spool.put(0, b"one");
+            panic!("a broken archive")
+        })
+        .unwrap();
+        let (send, read) = std::sync::mpsc::channel();
+        std::thread::spawn(move || send.send([spool.read(1), spool.read(0)]));
+        let read = read.recv_timeout(std::time::Duration::from_secs(5)).expect("no longer waiting");
+        assert_eq!(read, [Err("broken archive".into()), Ok(b"one".to_vec())]);
     }
     #[test]
     fn a_picture_too_large_for_a_page_is_not_read() {

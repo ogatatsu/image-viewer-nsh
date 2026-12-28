@@ -240,9 +240,31 @@ fn books(h: Shelf) -> View {
         within.set(false);
         drop(set_timeout(MOMENT, move || keeps.set(within.get_untracked())))
     });
+    // Which book that is, and where it was: it stays the same one as others
+    // come before it or the order changes.
+    let held = stored(None::<(usize, PathBuf)>);
+    let moved = signal(0u64);
     effect(move || {
-        let at = current.get();
-        h.focused.set(shown.with(|b| b.get(at.min(b.len().saturating_sub(1))).cloned()))
+        let (books, at) = (shown.get(), current.get());
+        if let Some((was, path)) = held.get()
+            && was == at
+            && books.get(at).is_none_or(|b| b.path != path)
+            && let Some(to) = books.iter().position(|b| b.path == path)
+        {
+            held.replace(Some((to, path)));
+            h.focused.set(books.get(to).cloned());
+            untracked(|| {
+                moved.update(|n| *n += 1);
+                current.set(to)
+            });
+            return;
+        }
+        // One that is gone leaves its place to the next.
+        let book = books.get(at.min(books.len().saturating_sub(1))).cloned();
+        if let Some(book) = &book {
+            held.replace(Some((at, book.path.clone())));
+        }
+        h.focused.set(book)
     });
     // Another list starts at its top.
     effect(move || {
@@ -250,6 +272,7 @@ fn books(h: Shelf) -> View {
         h.query.get();
         h.sort.get();
         untracked(|| {
+            held.replace(shown.with(|b| b.first().map(|b| (0, b.path.clone()))));
             current.set(0);
             if shown.with(|b| !b.is_empty()) {
                 handle.scroll_to_index(0, percentage(0.), px(size::INSET), false)
@@ -286,12 +309,13 @@ fn books(h: Shelf) -> View {
         keeps.set(true);
         focus_to.set(Some(to))
     };
-    // Laid out anew at another width, or with books gone from among them,
-    // they get back the focus they had.
+    // Laid out anew at another width, in another order, or with books gone from
+    // among them, they get back the focus they had.
     let many = computed(move || shown.with(|b| b.len()));
     effect(move || {
         columns.get();
         many.get();
+        moved.get();
         if keeps.get_untracked() {
             drop(set_timeout(MOMENT, move || {
                 if untracked(|| h.showing()) {

@@ -1009,3 +1009,90 @@ fn the_keyboard_brings_the_bars_of_the_full_screen_back() -> Test {
     app.press_key("escape")?;
     app.wait_for("label:全画面")
 }
+#[test]
+fn the_focus_stays_with_its_book_as_others_come() -> Test {
+    let library = tempfile::tempdir().unwrap();
+    let book = |name: &str, pages| zip(&library.path().join(name), &vec![(70, 100); pages]);
+    book("二.zip", 2);
+    book("三.zip", 3);
+    let mut app = shelf_of(library.path(), "label:三")?;
+    // The first one too, which nothing was done to.
+    app.wait_for("3ページ")?;
+    book("一.zip", 1);
+    app.press_key("f5")?;
+    app.wait_for("label:一")?;
+    app.wait(Duration::from_millis(400))?;
+    app.wait_for("3ページ")?;
+    app.press("label:二")?;
+    app.wait_for("2ページ")?;
+    book("〇.zip", 4);
+    app.press_key("f5")?;
+    app.wait_for("label:〇")?;
+    app.wait(Duration::from_millis(400))?;
+    app.press_key("enter")?;
+    app.wait_for("1 / 2")
+}
+#[test]
+fn the_focus_stays_with_the_book_just_read() -> Test {
+    let library = tempfile::tempdir().unwrap();
+    for (name, pages) in [("1a", 2), ("2b", 3), ("3c", 4)] {
+        zip(&library.path().join(format!("{name}.zip")), &vec![(70, 100); pages]);
+    }
+    let mut app = shelf_of(library.path(), "label:3c")?;
+    app.press("最近読んだ")?;
+    open(&mut app, "label:3c")?;
+    app.wait_for("1 / 4")?;
+    app.press_key("ctrl+w")?;
+    app.wait(Duration::from_millis(400))?;
+    app.wait_for("4ページ")?;
+    // It is the first now, and the keys go on from there.
+    app.press_key("right")?;
+    app.press_key("enter")?;
+    app.wait_for("1 / 2")?;
+    app.press_key("ctrl+w")?;
+    // Another order starts at its top.
+    app.press("名前")?;
+    app.wait(Duration::from_millis(400))?;
+    app.press("更新日")?;
+    app.press("名前")?;
+    app.wait_for("2ページ")
+}
+#[test]
+fn the_books_of_a_folder_that_cannot_be_read_stay() -> Test {
+    use std::os::windows::fs::OpenOptionsExt;
+    const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+    let library = library();
+    let mut app = shelf(&library)?;
+    app.wait_for("label:本 2")?;
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true).share_mode(0).custom_flags(FILE_FLAG_BACKUP_SEMANTICS);
+    let held = options.open(library.path().join("sub")).unwrap();
+    zip(&library.path().join("新しい本.zip"), &[(70, 100)]);
+    app.press_key("f5")?;
+    app.wait_for("label:新しい本")?;
+    app.wait_for("label:本 2")?;
+    // Read again, it is gone once it really is.
+    drop(held);
+    std::fs::remove_file(library.path().join("sub/本 2.cbz")).unwrap();
+    app.press_key("f5")?;
+    app.wait_for_gone("label:本 2", Duration::from_secs(5))
+}
+#[test]
+fn a_folder_without_pictures_has_nothing_to_delete() -> Test {
+    let library = library();
+    let other = tempfile::tempdir().unwrap();
+    std::fs::write(other.path().join("本.zip"), "x").unwrap();
+    let mut app = shelf(&library)?;
+    app.on_open_dialog(vec![other.path().into()])?;
+    app.press_key("ctrl+o")?;
+    app.wait_for("この本を開けません")?;
+    app.wait_for("画像が見つかりませんでした。")?;
+    assert!(!app.screen().shows("ファイルを削除…"));
+    // Nor by the key, which says so and leaves the tab.
+    app.answer_dialogs_myself();
+    app.press_key("delete")?;
+    answer(&mut app, "削除できる画像がありません", "閉じる")?;
+    app.wait_for("この本を開けません")?;
+    assert!(other.path().join("本.zip").exists());
+    Ok(())
+}

@@ -124,6 +124,25 @@ fn content(s: State) -> impl IntoElement {
                 .await;
         });
     }
+    let broken = s.broken();
+    if !broken.is_empty() {
+        let lost: Vec<_> = broken.iter().map(|(what, _)| format!("・{what}")).collect();
+        let files: Vec<_> = broken.iter().map(|(_, f)| f.to_string_lossy().into_owned()).collect();
+        let about = format!(
+            "次の内容を初期状態に戻しました。\n{}\n\n壊れていたファイルは、次の場所に残しています。\n{}",
+            lost.join("\n"),
+            files.join("\n")
+        );
+        spawn(async move {
+            let _ = nsh_base::alert_dialog()
+                .title("保存されていた設定の一部が壊れていました")
+                .description(about)
+                .cancel("ok", "閉じる")
+                .close_on_escape(true)
+                .show()
+                .await;
+        });
+    }
     let dragged = signal(false);
     // What a drop would do, once the files are looked at.
     let invite = signal("");

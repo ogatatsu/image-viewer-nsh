@@ -22,6 +22,9 @@ pub enum News {
     Page(Want, Result<Shared, String>),
 }
 type Send = async_channel::Sender<News>;
+/// The error of a folder with no pictures of its own: it is no book, and
+/// there is nothing to delete.
+pub const NOTHING: &str = "no pictures in the folder";
 
 struct Queue {
     book: Arc<Book>,
@@ -134,9 +137,12 @@ pub fn open(path: PathBuf, spools: PathBuf, anchor: usize, send: Send) -> Openin
     let opening = Opening::default();
     let own = opening.clone();
     std::thread::spawn(move || {
-        let book = match Book::open(&path, &spools) {
+        // What reads an archive's index may panic on a broken one.
+        let book = std::panic::catch_unwind(|| Book::open(&path, &spools));
+        let book = match book.unwrap_or_else(|_| Err("broken archive".into())) {
             Ok(book) if book.is_empty() => {
-                let _ = send.try_send(News::Opened(Err("no pictures".into())));
+                let why = if path.is_dir() { NOTHING } else { "no pictures" };
+                let _ = send.try_send(News::Opened(Err(why.into())));
                 return;
             }
             Ok(book) => Arc::new(book),

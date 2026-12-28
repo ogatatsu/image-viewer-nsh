@@ -579,16 +579,17 @@ fn message(r: Reader) -> Option<AnyElement> {
         Phase::Failed(e) => {
             let id = r.tab.with(|t| t.id);
             let close = ui::text_button("タブを閉じる", None, false, move || r.state.close(id));
+            let mut actions = vec![close.into_element()];
+            if e != loader::NOTHING {
+                let delete = ui::danger_button("ファイルを削除…", || true, move || r.delete());
+                actions.push(delete.into_element())
+            }
             Some(
                 ui::empty(
                     Glyph::Alert,
                     "この本を開けません",
                     explain(&e),
-                    vec![
-                        close.into_element(),
-                        ui::danger_button("ファイルを削除…", || true, move || r.delete())
-                            .into_element(),
-                    ],
+                    actions,
                 )
                     .absolute()
                     .inset_0()

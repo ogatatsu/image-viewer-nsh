@@ -17,21 +17,44 @@ pub struct Item {
     pub cover: u64,
 }
 
+/// What a scan found.
+#[derive(Debug, Default)]
+pub struct Found {
+    pub items: Vec<Item>,
+    /// Folders and files that are there but could not be read, or not to
+    /// their end: what is known of the books in them still holds.
+    pub unread: Vec<PathBuf>,
+}
+
 /// Every archive under `root`, and every folder that holds pictures itself.
 /// `None` when the folder cannot be read (a drive that is not connected).
-pub fn scan(root: &Path) -> Option<Vec<Item>> {
+pub fn scan(root: &Path) -> Option<Found> {
     std::fs::read_dir(root).ok()?;
-    let mut out = vec![];
+    let mut out = Found::default();
     walk(root, 0, &mut out);
+    // The drive may have gone meanwhile.
+    if !out.unread.is_empty() {
+        log::warn!("not read: {:?}", out.unread);
+        std::fs::read_dir(root).ok()?;
+    }
     Some(out)
 }
-fn walk(dir: &Path, depth: usize, out: &mut Vec<Item>) {
+fn walk(dir: &Path, depth: usize, out: &mut Found) {
     // Deep enough for any shelf, and an end to folders linked in a circle.
     if depth > 16 {
         return;
     }
     let mut first: Option<(String, std::fs::DirEntry)> = None;
-    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        out.unread.push(dir.into());
+        return;
+    };
+    let mut whole = true;
+    for entry in entries {
+        let Ok(entry) = entry else {
+            whole = false;
+            continue;
+        };
         let (path, Ok(kind)) = (entry.path(), entry.file_type()) else { continue };
         if kind.is_dir() {
             // What was deleted from the drive is not on the shelf.
@@ -43,7 +66,10 @@ fn walk(dir: &Path, depth: usize, out: &mut Vec<Item>) {
             if !archive::is_book(&path) {
                 continue;
             }
-            out.extend(item(&path, 0));
+            match item(&path, 0) {
+                Some(item) => out.items.push(item),
+                None => out.unread.push(path),
+            }
         } else {
             let name = entry.file_name().to_string_lossy().into_owned();
             let before = |f: &(String, _)| natural::compare(&name, &f.0).is_lt();
@@ -52,8 +78,14 @@ fn walk(dir: &Path, depth: usize, out: &mut Vec<Item>) {
             }
         }
     }
-    if let Some((name, entry)) = first {
-        out.extend(item(dir, stamp(&name, &entry)));
+    if !whole {
+        // Its first picture may be among those not seen.
+        out.unread.push(dir.into())
+    } else if let Some((name, entry)) = first {
+        match item(dir, stamp(&name, &entry)) {
+            Some(item) => out.items.push(item),
+            None => out.unread.push(dir.into()),
+        }
     }
 }
 fn stamp(name: &str, entry: &std::fs::DirEntry) -> u64 {
@@ -99,9 +131,10 @@ mod tests {
         for p in ["a.zip", "s/第1巻.cbz", "s/v2/1.jpg", "s/v2/2.jpg", "s/notes.txt", "t/x.txt", "$Recycle.Bin/S-1-5/$R1.zip"] {
             at(p);
         }
-        let mut names: Vec<_> = scan(dir.path()).unwrap().into_iter().map(|i| i.name).collect();
+        let mut names: Vec<_> = scan(dir.path()).unwrap().items.into_iter().map(|i| i.name).collect();
         names.sort();
         assert_eq!(names, ["a", "v2", "第1巻"]);
+        assert!(scan(dir.path()).unwrap().unread.is_empty());
         assert!(scan(&dir.path().join("gone")).is_none());
     }
     #[test]
@@ -115,7 +148,7 @@ mod tests {
             std::fs::write(dir.path().join(name), rar(part)).unwrap();
         }
         std::fs::write(dir.path().join("z.part2.rar"), "cut off").unwrap();
-        let mut names: Vec<_> = scan(dir.path()).unwrap().into_iter().map(|i| i.name).collect();
+        let mut names: Vec<_> = scan(dir.path()).unwrap().items.into_iter().map(|i| i.name).collect();
         names.sort();
         assert_eq!(names, ["x.part1", "y.part1", "y.part2"]);
     }
@@ -125,12 +158,33 @@ mod tests {
         for n in ["10.jpg", "2.jpg"] {
             std::fs::write(dir.path().join(n), "x").unwrap();
         }
-        let cover = || scan(dir.path()).unwrap()[0].cover;
+        let cover = || scan(dir.path()).unwrap().items[0].cover;
         let first = cover();
         assert_eq!(cover(), first);
         std::fs::write(dir.path().join("10.jpg"), "another").unwrap();
         assert_eq!(cover(), first);
         std::fs::write(dir.path().join("2.jpg"), "another").unwrap();
         assert_ne!(cover(), first);
+    }
+    #[test]
+    fn a_folder_that_cannot_be_read_is_told_apart_from_an_empty_one() {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+        let dir = tempfile::tempdir().unwrap();
+        let sub = dir.path().join("sub");
+        std::fs::create_dir(&sub).unwrap();
+        for p in ["b.zip", "sub/a.zip"] {
+            std::fs::write(dir.path().join(p), "x").unwrap();
+        }
+        let hold = |p: &Path| {
+            let mut options = std::fs::OpenOptions::new();
+            options.read(true).share_mode(0).custom_flags(FILE_FLAG_BACKUP_SEMANTICS).open(p).unwrap()
+        };
+        let held = hold(&sub);
+        let found = scan(dir.path()).unwrap();
+        assert_eq!((found.items.len(), found.unread), (1, vec![sub]));
+        drop(held);
+        let found = scan(dir.path()).unwrap();
+        assert_eq!((found.items.len(), found.unread), (2, vec![]));
     }
 }

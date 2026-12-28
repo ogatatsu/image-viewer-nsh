@@ -41,7 +41,7 @@ Registered folders on the left, their books as covers on the right. Folders
 are searched to any depth; a book is an archive or a folder that holds
 pictures. A cover shows its title on two lines. How far a book was read is not kept. A
 click moves the focus there, a double click or Enter opens the book in a tab,
-the middle button opens it behind, and Ctrl chooses it. Shift and Ctrl with the keys choose as in Explorer,
+the middle button opens it behind, and Ctrl chooses it. The focus stays with its book when others come or the order changes by itself. Shift and Ctrl with the keys choose as in Explorer,
 except that moving by itself never lets go of what is chosen. Covers have no
 tip: the details panel has the whole title. The focus ring shows
 after a click too, and the covers have the focus whenever the shelf comes up. The

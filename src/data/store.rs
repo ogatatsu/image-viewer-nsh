@@ -1,7 +1,7 @@
 //! What the app remembers: settings, how books are read and the last scan.
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::collections::{BTreeSet, HashMap};
-use std::io;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
@@ -77,21 +77,35 @@ impl Paths {
     }
 }
 
-/// Reads a file [`save`] wrote, or the default when there is none. One whose
-/// contents make no sense is kept beside as `.broken`. An error is a file
-/// that is there and must not be written over: it could not be read (another
-/// program holds it), or not be put aside.
-pub fn load<T: DeserializeOwned + Default>(path: &Path) -> io::Result<T> {
+/// Why a file that is there says nothing.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Trouble {
+    /// It must not be written over: it could not be read (another program
+    /// holds it), or not be put aside.
+    Held,
+    /// Its contents made no sense. It is kept beside under this name, and
+    /// may be written anew.
+    Broken(PathBuf),
+}
+/// Reads a file [`save`] wrote, or the default when there is none.
+pub fn load<T: DeserializeOwned + Default>(path: &Path) -> Result<T, Trouble> {
     let bytes = match read(path) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(T::default()),
-        other => other.inspect_err(|e| log::warn!("{}: {e}", path.display()))?,
+        other => other.map_err(|e| {
+            log::warn!("{}: {e}", path.display());
+            Trouble::Held
+        })?,
     };
     match serde_json::from_slice(&bytes) {
         Ok(value) => Ok(value),
         Err(e) => {
             log::warn!("{}: {e}", path.display());
-            std::fs::rename(path, path.with_extension("broken"))?;
-            Ok(T::default())
+            // Beside those of earlier times, not over them.
+            let mut names = std::iter::once("broken".into()).chain((2..).map(|n| format!("broken{n}")));
+            let aside = names.by_ref().map(|n| path.with_extension(n)).find(|p| !p.exists());
+            let aside = aside.ok_or(Trouble::Held)?;
+            std::fs::rename(path, &aside).map_err(|_| Trouble::Held)?;
+            Err(Trouble::Broken(aside))
         }
     }
 }
@@ -110,7 +124,7 @@ fn read(path: &Path) -> io::Result<Vec<u8>> {
 pub fn save<T: Serialize>(path: &Path, value: &T) {
     let result = serde_json::to_vec_pretty(value)
         .map_err(io::Error::from)
-        .and_then(|bytes| write(path, &bytes));
+        .and_then(|bytes| replace(path, &bytes, true));
     if let Err(e) = result {
         log::warn!("{}: {e}", path.display())
     }
@@ -132,11 +146,21 @@ impl Turns {
 
 /// Writes the whole file or leaves the old one.
 pub fn write(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    replace(path, bytes, false)
+}
+/// The same; `flush` holds also through a power cut, which may otherwise
+/// leave the new name with nothing in it. That takes a moment.
+fn replace(path: &Path, bytes: &[u8], flush: bool) -> io::Result<()> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
     let part = path.with_extension("part");
-    std::fs::write(&part, bytes)?;
+    let mut file = std::fs::File::create(&part)?;
+    file.write_all(bytes)?;
+    if flush {
+        file.sync_all()?
+    }
+    drop(file);
     std::fs::rename(&part, path)
 }
 
@@ -159,9 +183,13 @@ mod tests {
         let settings = Settings { folders: vec!["D:\\漫画".into()], ..Default::default() };
         save(&path, &settings);
         assert_eq!(load::<Settings>(&path).unwrap(), settings);
-        std::fs::write(&path, "{").unwrap();
-        assert_eq!(load::<Settings>(&path).unwrap(), Settings::default());
-        assert!(path.with_extension("broken").exists());
+        // Each under a name of its own.
+        for (text, name) in [("{", "broken"), ("", "broken2")] {
+            std::fs::write(&path, text).unwrap();
+            let aside = path.with_extension(name);
+            assert_eq!(load::<Settings>(&path), Err(Trouble::Broken(aside.clone())));
+            assert_eq!(std::fs::read_to_string(aside).unwrap(), text);
+        }
         // It is gone from its place now, which is no error.
         assert_eq!(load::<Settings>(&path).unwrap(), Settings::default());
     }
