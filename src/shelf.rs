@@ -5,7 +5,7 @@ use crate::keys::{self, Action};
 use crate::state::Place;
 use crate::tab::Shelf;
 use crate::ui::{self, Command, Cover, Glyph, Tool, size};
-use nsh_core::element::{ScrollEvent, ViewableItems};
+use nsh_core::element::ViewableItems;
 use nsh_core::prelude::*;
 use nsh_core::{AuxClickButton, AuxClickEvent};
 use std::path::PathBuf;
@@ -200,8 +200,8 @@ fn books(h: Shelf) -> View {
         ((room - (n - 1.) * size::CELL_GAP) / n).floor().max(1.)
     });
     let visible = signal((0usize, 0usize));
-    // How far the list is scrolled, and its height.
-    let (offset, height) = (signal(0f32), signal(0f32));
+    // The list's height.
+    let height = signal(0f32);
     effect(move || {
         if !h.showing() {
             return;
@@ -240,32 +240,37 @@ fn books(h: Shelf) -> View {
         untracked(|| {
             current.set(0);
             if shown.with(|b| !b.is_empty()) {
-                handle.scroll_to_index(0, percentage(0.), px(size::INSET), false);
-                offset.set(0.)
+                handle.scroll_to_index(0, percentage(0.), px(size::INSET), false)
             }
         })
     });
-    // Scrolls no more than it takes to have the whole cover in view, and not
-    // at all when it is.
-    let reveal = move |to: usize| {
-        let row = (to / columns.get_untracked() as usize) as f32;
-        let tall = width.get_untracked() * size::COVER_RATIO + size::COVER_GAP + size::CELL_TEXT;
-        let (top, tail) = (row * (tall + size::CELL_GAP), 2. * size::INSET + tall);
-        let (from, high) = (offset.get_untracked(), height.get_untracked());
-        // Layout rounds to whole pixels.
-        const SLACK: f32 = 1.;
-        if top + SLACK < from {
-            handle.scroll_to_index(to as u32, percentage(0.), px(size::INSET), false);
-            offset.set(top)
-        } else if high > 0. && top + tail > from + high + SLACK {
-            handle.scroll_to_index(to as u32, percentage(1.), px(-size::INSET), false);
-            offset.set(top + tail - high)
-        }
+    // Scrolls no more than it takes to have the whole cover of the book the
+    // keys act on in view, and not at all when it is. The list only guesses
+    // the height of rows it has not shown yet, so how far it is scrolled says
+    // nothing about which are in view: it is asked for the row at its top.
+    let reveal = move || {
+        drop(spawn(async move {
+            let Some(first) = handle.measure_scroll_position().await else { return };
+            // Of keys in quick succession the last one counts.
+            let last = shown.with_untracked(|b| b.len()).saturating_sub(1);
+            let to = current.get_untracked().min(last);
+            let n = columns.get_untracked() as usize;
+            let tall = width.get_untracked() * size::COVER_RATIO + size::COVER_GAP + size::CELL_TEXT;
+            let rows = (to / n) as f32 - (first.index as usize / n) as f32;
+            let top = rows * (tall + size::CELL_GAP) - first.offset.0;
+            // Layout rounds to whole pixels.
+            const SLACK: f32 = 2.;
+            if top + SLACK < size::INSET {
+                handle.scroll_to_index(to as u32, percentage(0.), px(size::INSET), false)
+            } else if top + tall + size::INSET > height.get_untracked() + SLACK {
+                handle.scroll_to_index(to as u32, percentage(1.), px(-size::INSET), false)
+            }
+        }))
     };
     let enter = move || {
         let last = shown.with_untracked(|b| b.len()).saturating_sub(1);
         let to = current.get_untracked().min(last);
-        reveal(to);
+        reveal();
         keeps.set(true);
         focus_to.set(Some(to))
     };
@@ -327,7 +332,7 @@ fn books(h: Shelf) -> View {
             current.set(to);
             focus_to.set(Some(to))
         });
-        reveal(to)
+        reveal()
     };
     effect(move || {
         if !h.showing() || s.keys_open.get() {
@@ -374,8 +379,6 @@ fn books(h: Shelf) -> View {
         }
     });
     let grid = move || {
-        // Made anew, it is at its top.
-        offset.set(0.);
         list(count, move |at| cell(h, shown, width, at, current, focus_to))
             .columns(columns.get())
             .keys(move || shown.with(|b| b.iter().map(|i| i.path.clone()).collect::<Vec<_>>()))
@@ -388,7 +391,6 @@ fn books(h: Shelf) -> View {
                     visible.set(range)
                 }
             })
-            .on_scroll(move |e: &ScrollEvent| offset.set(e.offset.y.0.max(0.)))
             .label("本の一覧")
             .test_id("shelf")
             .element_ref(&handle)

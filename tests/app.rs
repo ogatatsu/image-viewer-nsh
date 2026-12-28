@@ -367,6 +367,52 @@ fn the_shelf_scrolls_only_for_a_cover_out_of_view() -> Test {
     assert_eq!(top(&app, 1), Some(first));
     Ok(())
 }
+/// In a big folder the list only guesses how tall the rows are that it has
+/// not shown yet: the keys must not go by where a row would be.
+#[test]
+fn the_keys_leave_the_last_row_of_a_big_shelf() -> Test {
+    const MANY: usize = 1000;
+    let library = tempfile::tempdir().unwrap();
+    let one = library.path().join("第0001巻.zip");
+    zip(&one, &[(70, 100)]);
+    for i in 2..=MANY {
+        std::fs::copy(&one, library.path().join(format!("第{i:04}巻.zip"))).unwrap();
+    }
+    let mut app = shelf_of(library.path(), "label:第0001巻")?;
+    let still = |app: &mut Headless| app.wait(Duration::from_millis(400));
+    let top = |app: &Headless, i: usize| -> Option<f32> {
+        let cover = app.screen().layout(&format!("id:shelf >> label:第{i:04}巻")).ok()??;
+        (!cover.clipped).then(|| cover.bounds.origin.y.0)
+    };
+    app.press("label:第0001巻")?;
+    still(&mut app)?;
+    let first = top(&app, 1).unwrap();
+    app.press_key("end")?;
+    still(&mut app)?;
+    let last = top(&app, MANY).expect("the last book shows");
+    // The row above is in view: only the focus moves.
+    app.press_key("up")?;
+    still(&mut app)?;
+    assert_eq!(top(&app, MANY), Some(last), "after up");
+    app.press_key("down")?;
+    still(&mut app)?;
+    assert_eq!(top(&app, MANY), Some(last), "after down");
+    // Pages up and down, each key pressed before the last one has settled.
+    for keys in [["pageup"; 9], ["pagedown"; 9], ["up"; 9], ["down"; 9]] {
+        for key in keys {
+            app.press_key(key)?;
+        }
+    }
+    still(&mut app)?;
+    assert_eq!(top(&app, MANY), Some(last), "back at the end");
+    app.press_key("home")?;
+    still(&mut app)?;
+    assert_eq!(top(&app, 1), Some(first), "after home");
+    app.press_key("down")?;
+    still(&mut app)?;
+    assert_eq!(top(&app, 1), Some(first), "after home and down");
+    Ok(())
+}
 #[test]
 fn favorites_are_listed_by_themselves() -> Test {
     let library = library();
