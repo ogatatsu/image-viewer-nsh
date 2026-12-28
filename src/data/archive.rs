@@ -465,10 +465,20 @@ pub struct Facts {
     /// Of all its files.
     pub bytes: u64,
 }
+fn sum(files: &[PathBuf]) -> u64 {
+    files.iter().filter_map(|f| std::fs::metadata(f).ok()).map(|m| m.len()).sum()
+}
+/// How much a book takes, all its files together.
+pub fn bytes(path: &Path) -> u64 {
+    if !path.is_dir() {
+        return sum(&super::trash::volumes(path));
+    }
+    match Book::folder(path).map(|b| b.source) {
+        Ok(Source::Folder(files)) => sum(&files),
+        _ => 0,
+    }
+}
 pub fn facts(path: &Path) -> Result<Facts, String> {
-    let sum = |files: &[PathBuf]| {
-        files.iter().filter_map(|f| std::fs::metadata(f).ok()).map(|m| m.len()).sum()
-    };
     if path.is_dir() {
         let book = Book::folder(path)?;
         let Source::Folder(files) = &book.source else { return Err("not a folder".into()) };

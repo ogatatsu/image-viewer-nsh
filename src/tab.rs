@@ -22,6 +22,8 @@ pub struct Shelf {
     pub focused: Signal<Option<Item>>,
     /// Counts the times the covers are to take the keyboard focus.
     pub to_covers: Signal<u64>,
+    /// Whether there is room for the details beside the covers.
+    pub roomy: Signal<bool>,
     /// Presses choose books.
     pub choosing: Signal<bool>,
     /// The books chosen; those a search or another folder hides are not
@@ -50,6 +52,7 @@ impl Shelf {
             search: element_ref(),
             focused: signal(None),
             to_covers: signal(0),
+            roomy: signal(false),
             choosing: signal(false),
             chosen: signal_with(HashSet::new(), SignalEquals::Never),
             start: signal(None),
@@ -109,6 +112,12 @@ impl Shelf {
 
     // Choosing.
 
+    /// Shows the details or puts them away, where there is room for them.
+    pub fn flip_details(self) {
+        if self.roomy.get_untracked() {
+            self.state.set(|s| s.details = !s.details)
+        }
+    }
     pub fn choose(self, on: bool) {
         batch(|| {
             self.choosing.set(on);

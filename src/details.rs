@@ -1,7 +1,9 @@
 //! What is known of the book the shelf's keys act on, beside the covers.
 use crate::data::archive::{self, Facts};
 use crate::data::clock;
+use crate::data::library::Item;
 use crate::keys::Action;
+use crate::state;
 use crate::tab::Shelf;
 use crate::ui::{self, Glyph, Tool};
 use nsh_core::prelude::*;
@@ -48,17 +50,27 @@ pub fn details(h: Shelf) -> View {
         (s.covers.with(|c| c.get(&file).copied()) == Some(true))
             .then(|| file.to_string_lossy().into_owned())
     };
+    let failed = move || {
+        let file = h.focused.with(|i| i.as_ref().map(|i| s.cover_file(i)));
+        file.is_some_and(|f| s.covers.with(|c| c.get(&f).copied()) == Some(false))
+    };
     let favorite = move || h.focused.with(|i| i.as_ref().is_some_and(|i| s.is_favorite(&i.path)));
     let title = move || -> SharedString {
         h.focused.with(|i| i.as_ref().map(|i| i.name.clone().into()).unwrap_or_default())
     };
-    ui::side_panel("詳細").child(
+    // Several chosen books are what the bar's buttons act on, not the one in
+    // focus: the panel tells of them together.
+    let several = computed(move || {
+        let books = if h.choosing.get() { h.chosen_shown() } else { vec![] };
+        if books.len() > 1 { books } else { vec![] }
+    });
+    let one = move || {
         when(
             move || h.focused.with(|i| i.is_some()),
             move || {
                 view()
                     .gap_3()
-                    .child(ui::preview(picture))
+                    .child(ui::preview(picture, failed))
                     .child(ui::heading(title))
                     .child(
                         view()
@@ -126,6 +138,44 @@ pub fn details(h: Shelf) -> View {
                     }))
             },
         )
-        .otherwise(|| ui::caption("本を選ぶと、ここに詳細が出ます。")),
-    )
+        .otherwise(|| ui::caption("本を選ぶと、ここに詳細が出ます。"))
+    };
+    ui::side_panel("詳細")
+        .child(when(move || several.with(|b| b.len() > 1), move || together(several)).otherwise(one))
+}
+
+/// Several books: how many, how much they take, and which.
+fn together(books: Memo<Vec<Item>>) -> View {
+    /// The names listed; a shelf may have thousands.
+    const NAMES: usize = 20;
+    let total = signal(None::<u64>);
+    let turn = signal(0u64);
+    effect(move || {
+        let books = books.get();
+        untracked(|| {
+            turn.update(|t| *t += 1);
+            total.set(None)
+        });
+        let mine = turn.get_untracked();
+        spawn(async move {
+            timer(Duration::from_millis(120)).await;
+            if turn.get_untracked() != mine {
+                return;
+            }
+            let sum = blocking(move || books.iter().map(|b| archive::bytes(&b.path)).sum()).await;
+            if turn.get_untracked() == mine {
+                total.set(sum.ok())
+            }
+        });
+    });
+    view()
+        .gap_3()
+        .child(ui::heading(move || SharedString::from(format!("選んだ{}冊", books.with(|b| b.len())))))
+        .child(ui::fact("合計サイズ", move || match total.get() {
+            None => "…".into(),
+            Some(n) => clock::bytes(n).into(),
+        }))
+        .child(ui::fact("タイトル", move || {
+            books.with(|b| state::listed(b.iter().map(|b| b.name.as_str()), NAMES)).into()
+        }))
 }

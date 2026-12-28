@@ -90,6 +90,8 @@ pub struct State {
     deleting: Signal<bool>,
     /// Whether the window fills the screen, once there is one.
     pub window_full: Signal<Option<Memo<bool>>>,
+    /// The keyboard is in the full screen's bars: they stay meanwhile.
+    pub at_bars: Signal<bool>,
     /// Whether a file of what is remembered was there but could not be read.
     pub unread: bool,
     kept: Stored<Kept>,
@@ -148,11 +150,33 @@ impl Given {
     }
 }
 
-/// Some names, one on a line.
-fn listed<'a>(names: impl ExactSizeIterator<Item = &'a str>) -> String {
-    const MOST: usize = 5;
-    let rest = names.len().saturating_sub(MOST);
-    let mut lines: Vec<_> = names.take(MOST).map(|n| format!("・{n}")).collect();
+/// What dropping them on the window does. Blocks.
+pub fn invitation(paths: Vec<PathBuf>, register: bool) -> &'static str {
+    let (mut folder, mut book) = (false, false);
+    for path in paths {
+        match Given::of(path, register, false) {
+            Some(Given::Folder(_)) => folder = true,
+            Some(Given::Book(..)) => book = true,
+            None => {}
+        }
+        if folder && book {
+            break;
+        }
+    }
+    match (folder, book) {
+        (true, true) => "ドロップしてフォルダを登録し、ファイルを開く",
+        (true, false) => "ドロップしてフォルダを登録",
+        (false, true) => "ドロップして開く",
+        (false, false) => "対応していないファイルです",
+    }
+}
+
+/// How many books a question names.
+const NAMED: usize = 5;
+/// Some names, one on a line, and how many more there are than `most`.
+pub fn listed<'a>(names: impl ExactSizeIterator<Item = &'a str>, most: usize) -> String {
+    let rest = names.len().saturating_sub(most);
+    let mut lines: Vec<_> = names.take(most).map(|n| format!("・{n}")).collect();
     if rest > 0 {
         lines.push(format!("ほか{rest}冊"))
     }
@@ -162,7 +186,7 @@ fn listed<'a>(names: impl ExactSizeIterator<Item = &'a str>) -> String {
 fn about(books: &[Item], plans: &[Plan]) -> String {
     let mut parts = vec![];
     if books.len() > 1 {
-        parts.push(listed(books.iter().map(|b| b.name.as_str())))
+        parts.push(listed(books.iter().map(|b| b.name.as_str()), NAMED))
     }
     parts.push("ファイルをWindowsのごみ箱へ移します。ごみ箱から元に戻せます。".into());
     for plan in plans.iter().filter(|p| !p.is_folder && p.files.len() > 1) {
@@ -217,6 +241,7 @@ impl State {
             shelf: signal(0),
             deleting: signal(false),
             window_full: signal_with(None, SignalEquals::Never),
+            at_bars: signal(false),
             unread: !unread.is_empty(),
             kept: stored(Kept {
                 paths,
@@ -355,6 +380,11 @@ impl State {
     pub fn key_names(self, action: Action) -> SharedString {
         let keys = self.keys.with(|k| keys::of(k, action));
         keys.into_iter().map(keys::label).collect::<Vec<_>>().join(" / ").into()
+    }
+    /// The first of them, as a menu names it.
+    pub fn key_name(self, action: Action) -> SharedString {
+        let keys = self.keys.with(|k| keys::of(k, action));
+        keys.first().map(|k| keys::label(*k).into()).unwrap_or_default()
     }
     pub fn record(self, path: &Path) -> Record {
         self.reading.with_untracked(|r| r.get(path).cloned()).unwrap_or_else(|| Record {
@@ -568,7 +598,7 @@ impl State {
         });
         self.rescan();
         if !failed.is_empty() {
-            let names = listed(failed.iter().map(|(b, _)| b.name.as_str()));
+            let names = listed(failed.iter().map(|(b, _)| b.name.as_str()), NAMED);
             let why = [
                 (Failure::NoBin, "ごみ箱を使えないドライブにあるため、完全に消えてしまわないよう削除を中止しました。"),
                 (Failure::Away, "ドライブがつながっていません。つなぎ直してから、もう一度お試しください。"),
@@ -772,5 +802,26 @@ impl State {
     /// The reader shown.
     pub fn reader(self) -> Option<Reader> {
         self.reader_of(self.active.get_untracked()?)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn a_drag_says_what_its_drop_does() {
+        let dir = tempfile::tempdir().unwrap();
+        let (folder, book, other) =
+            (dir.path().join("漫画"), dir.path().join("本.zip"), dir.path().join("メモ.txt"));
+        std::fs::create_dir(&folder).unwrap();
+        std::fs::write(&book, "").unwrap();
+        std::fs::write(&other, "").unwrap();
+        let on_shelf = |paths: &[&PathBuf]| invitation(paths.iter().map(|p| (*p).clone()).collect(), true);
+        assert_eq!(on_shelf(&[&folder]), "ドロップしてフォルダを登録");
+        assert_eq!(on_shelf(&[&book, &other]), "ドロップして開く");
+        assert_eq!(on_shelf(&[&book, &folder]), "ドロップしてフォルダを登録し、ファイルを開く");
+        assert_eq!(on_shelf(&[&other]), "対応していないファイルです");
+        // On a book it opens, as everything does there.
+        assert_eq!(invitation(vec![folder], false), "ドロップして開く");
     }
 }

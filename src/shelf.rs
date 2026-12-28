@@ -8,6 +8,7 @@ use crate::ui::{self, Command, Cover, Glyph, Tool, size};
 use nsh_core::element::ViewableItems;
 use nsh_core::prelude::*;
 use nsh_core::{AuxClickButton, AuxClickEvent};
+use std::cell::Cell;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::Duration;
@@ -16,7 +17,6 @@ pub fn shelf(h: Shelf) -> View {
     let s = h.state;
     /// Narrower, the covers need all of it.
     const ROOM: f32 = 560.;
-    let wide = signal(false);
     view()
         .absolute()
         .inset_0()
@@ -30,13 +30,21 @@ pub fn shelf(h: Shelf) -> View {
                 .on_layout(move |b: &Bounds<Points>| {
                     let w = f32::from(b.size.width);
                     if w > 0. {
-                        wide.set(w >= ROOM)
+                        h.roomy.set(w >= ROOM)
                     }
                 })
-                .child(when(h.choosing, move || chooser(h)).otherwise(move || toolbar(h)))
+                .child(
+                    ui::bar()
+                        // It stays while books are chosen: it says what "all" is.
+                        .child(ui::search("タイトルで検索", &h.search, h.query, move || {
+                            h.to_covers.update(|n| *n += 1)
+                        }))
+                        .child(view().flex_1())
+                        .child(when(h.choosing, move || chooser(h)).otherwise(move || toolbar(h))),
+                )
                 .child(
                     view().flex_1().min_h_0().flex_row().child(books(h)).child(when(
-                        move || wide.get() && s.settings.with(|s| s.details),
+                        move || h.roomy.get() && s.settings.with(|s| s.details),
                         move || crate::details::details(h),
                     )),
                 ),
@@ -106,7 +114,7 @@ fn sidebar(h: Shelf) -> View {
         )
         .child(
             view().p_2().child(ui::text_button(
-                "フォルダを登録",
+                "フォルダを登録…",
                 Some(Glyph::FolderPlus),
                 false,
                 move || s.ask_folders(),
@@ -114,11 +122,15 @@ fn sidebar(h: Shelf) -> View {
         )
 }
 
-/// In the toolbar's place while books are chosen.
+/// In the bar while books are chosen, in place of the shelf's own tools.
 fn chooser(h: Shelf) -> View {
     let s = h.state;
     let count = computed(move || h.chosen_shown().len());
-    ui::bar()
+    let all = computed(move || {
+        let books = h.chosen_shown();
+        !books.is_empty() && books.iter().all(|b| s.is_favorite(&b.path))
+    });
+    ui::tools()
         .child(
             ui::body(move || match count.get() {
                 0 => "本を選んでください".into(),
@@ -126,33 +138,29 @@ fn chooser(h: Shelf) -> View {
             })
             .accessibility_live_region(|| nsh_core::LiveRegion::Polite),
         )
-        .child(view().flex_1())
         .child(ui::text_button("すべて選択", None, false, move || h.choose_all()))
-        .child(when(move || count.get() > 0, move || {
-            let mark = move |on: bool| {
-                let books = untracked(|| h.chosen_shown());
-                s.mark(books.iter().map(|b| b.path.as_path()), on)
-            };
-            let all = computed(move || {
-                h.chosen_shown().iter().all(|b| s.is_favorite(&b.path))
-            });
-            dynamic(move || {
-                let all = all.get();
-                let glyph = if all { Glyph::Starred } else { Glyph::Star };
-                ui::text_button(ui::favorite_label(all), Some(glyph), false, move || mark(!all))
-            })
-        }))
-        .child(ui::danger_button("削除", move || count.get() > 0, move || h.delete_chosen()))
+        // An icon as elsewhere: the search needs the room in a narrow window.
+        .child(
+            ui::tool(
+                Tool {
+                    label: Rc::new(move || ui::favorite_label(all.get()).into()),
+                    glyph: Rc::new(move || if all.get() { Glyph::Starred } else { Glyph::Star }),
+                    ..Tool::new("", Glyph::Star)
+                },
+                move || {
+                    let books = untracked(|| h.chosen_shown());
+                    s.mark(books.iter().map(|b| b.path.as_path()), !all.get_untracked())
+                },
+            )
+            .disabled(move || count.get() == 0),
+        )
+        .child(ui::danger_button("削除…", move || count.get() > 0, move || h.delete_chosen()))
         .child(ui::text_button("完了", None, false, move || h.choose(false)))
 }
 
 fn toolbar(h: Shelf) -> View {
     let s = h.state;
-    ui::bar()
-        .child(ui::search("タイトルで検索", &h.search, h.query, move || {
-            h.to_covers.update(|n| *n += 1)
-        }))
-        .child(view().flex_1())
+    ui::tools()
         .child(ui::segmented(
             "並べ替え",
             &[(Sort::Name, "名前"), (Sort::Updated, "更新日"), (Sort::Read, "最近読んだ")],
@@ -160,13 +168,17 @@ fn toolbar(h: Shelf) -> View {
             move |sort| h.sort_by(sort),
         ))
         .child(ui::text_button("選択", None, false, move || h.choose(true)))
-        .child(ui::tool(
-            Tool {
-                selected: Some(Rc::new(move || s.settings.with(|s| s.details))),
-                ..Tool::new("詳細", Glyph::Panel).keys(move || s.key_names(Action::Details))
-            },
-            move || s.set(|s| s.details = !s.details),
-        ))
+        // On only while the panel shows; off where it has no room.
+        .child(
+            ui::tool(
+                Tool {
+                    selected: Some(Rc::new(move || h.roomy.get() && s.settings.with(|s| s.details))),
+                    ..Tool::new("詳細", Glyph::Panel).keys(move || s.key_names(Action::Details))
+                },
+                move || h.flip_details(),
+            )
+            .disabled(move || !h.roomy.get()),
+        )
         .child(when(s.scanning, || {
             view()
                 .size(px(size::CONTROL))
@@ -294,6 +306,23 @@ fn books(h: Shelf) -> View {
         if h.showing() {
             untracked(enter)
         }
+    });
+    // The bar changes as choosing begins and ends, and the button pressed goes
+    // with it: its focus comes to the covers. They are not scrolled for it.
+    let was = Cell::new(h.choosing.get_untracked());
+    effect(move || {
+        let on = h.choosing.get();
+        if was.replace(on) == on {
+            return;
+        }
+        untracked(|| {
+            let at = current.get().min(shown.with(|b| b.len()).saturating_sub(1));
+            let (from, to) = visible.get();
+            if h.showing() && !within.get() && (from..=to).contains(&at) {
+                keeps.set(true);
+                focus_to.set(Some(at))
+            }
+        })
     });
     let go = move |key: &str, ctrl: bool, shift: bool| {
         // The first arrow comes back to the book there was.
@@ -436,9 +465,9 @@ fn nothing(h: Shelf) -> impl IntoElement {
                 "漫画のフォルダを登録してください",
                 "登録したフォルダの中にある ZIP・RAR・7z のアーカイブと、画像の入ったフォルダが並びます。ここにフォルダをドロップしても登録できます。",
                 vec![
-                    ui::text_button("フォルダを登録", Some(Glyph::FolderPlus), true, move || s.ask_folders())
+                    ui::text_button("フォルダを登録…", Some(Glyph::FolderPlus), true, move || s.ask_folders())
                         .into_element(),
-                    ui::text_button("ファイルを開く", None, false, move || s.ask_books()).into_element(),
+                    ui::text_button("ファイルを開く…", None, false, move || s.ask_books()).into_element(),
                 ],
             )
         } else if s.scanning.get() {
@@ -475,7 +504,14 @@ fn nothing(h: Shelf) -> impl IntoElement {
             ui::empty(
                 Glyph::Star,
                 "お気に入りはまだありません",
-                "表紙にマウスを重ねて星を押すと、ここに並びます。",
+                move || {
+                    let mut how = String::from("表紙にマウスを重ねて星を押すと、ここに並びます。");
+                    let key = s.key_name(Action::ShelfFavorite);
+                    if !key.is_empty() {
+                        how += &format!("矢印キーで本に移動して {key} を押しても追加できます。")
+                    }
+                    SharedString::from(how)
+                },
                 vec![],
             )
         } else {
@@ -591,7 +627,7 @@ fn cell(
     ui::with_menu(
         cover,
         vec![
-            Command::new("開く", move || open(false)),
+            Command::new("開く", move || open(false)).keys(|| "Enter".into()),
             Command::new("別のタブで開いておく", move || open(true)),
             Command::new("標準のアプリで開く", move || {
                 if let Some(path) = path() {
@@ -610,14 +646,16 @@ fn cell(
                 },
                 flip_favorite,
             )
+            .keys(move || s.key_name(Action::ShelfFavorite))
             .apart(),
             Command::new("選択", move || {
                 if let Some(path) = path() {
                     h.toggle(&path)
                 }
             })
+            .keys(move || s.key_name(Action::Toggle))
             .apart(),
-            Command::new("削除…", delete),
+            Command::new("削除…", delete).keys(move || s.key_name(Action::ShelfDelete)),
         ],
     )
 }

@@ -51,7 +51,7 @@ pub fn dialog(s: State) -> impl IntoElement {
             .items_center()
             .px(px(ui::size::INSET))
             .py_1()
-            .child(ui::plain_button("すべて初期設定に戻す", changed, move || {
+            .child(ui::plain_button("すべて初期設定に戻す…", changed, move || {
                 spawn(async move {
                     let answer = nsh_base::alert_dialog()
                         .title("すべてのショートカットを初期設定に戻しますか？")
@@ -173,26 +173,8 @@ fn row(e: Editor, action: Action) -> View {
                 .gap_2()
                 .min_h(px(ui::size::ROW))
                 .child(ui::body(action.name()).flex_1().min_w_0())
-                .child(dynamic(chips))
-                .child(
-                    when(recording, move || {
-                        ui::key_recorder(record, move || {
-                            if e.recording.get_untracked() == Some(action) {
-                                e.recording.set(None)
-                            }
-                        })
-                    })
-                    .otherwise(move || {
-                        ui::tool(Tool::new("キーを追加", Glyph::Plus), move || {
-                            batch(|| {
-                                e.note.set(None);
-                                e.recording.set(Some(action))
-                            })
-                        })
-                        .element_ref(&add)
-                    }),
-                )
-                // Its room stays, so that nothing moves as it comes.
+                // Its room stays, so that nothing moves as it comes; before the
+                // keys, where it is no gap at the row's end.
                 .child(view().w(px(ui::size::CONTROL)).child(when(changed, move || {
                     ui::tool(
                         Tool {
@@ -215,7 +197,26 @@ fn row(e: Editor, action: Action) -> View {
                             add.focus()
                         },
                     )
-                }))),
+                })))
+                .child(dynamic(chips))
+                .child(
+                    when(recording, move || {
+                        ui::key_recorder(record, move || {
+                            if e.recording.get_untracked() == Some(action) {
+                                e.recording.set(None)
+                            }
+                        })
+                    })
+                    .otherwise(move || {
+                        ui::tool(Tool::new("キーを追加", Glyph::Plus), move || {
+                            batch(|| {
+                                e.note.set(None);
+                                e.recording.set(Some(action))
+                            })
+                        })
+                        .element_ref(&add)
+                    }),
+                ),
         )
         .child(dynamic(note))
 }

@@ -84,7 +84,12 @@ pub fn selected_bg() -> AdaptiveColor {
 fn mark_bg() -> AdaptiveColor {
     role("mark", || theme().primary)
 }
-/// Ink on `read`.
+/// The line of a mark not set. The mark is `on_mark` inside, in dark too:
+/// it lies on covers, which are mostly white paper.
+fn unmarked() -> AdaptiveColor {
+    role("unmarked", || theme().muted_foreground)
+}
+/// Ink on `mark`.
 fn on_mark() -> AdaptiveColor {
     role("on-mark", || theme().primary_foreground)
 }
@@ -339,6 +344,10 @@ pub fn danger_button(
         .child(icon_of(Glyph::Trash, ICON, ink))
         .child(body(label).text_color(ink))
 }
+/// A command's name with the keys that do the same, if any.
+fn with_keys(label: SharedString, keys: SharedString) -> SharedString {
+    if keys.is_empty() { label } else { format!("{label}（{keys}）").into() }
+}
 /// An icon button named `label`; its tip adds the `keys` that do the same.
 pub struct Tool {
     pub label: Rc<dyn Fn() -> SharedString>,
@@ -368,10 +377,7 @@ pub fn tool(t: Tool, press: impl Fn() + 'static) -> ButtonElement {
     button()
         .selected(move || on())
         .accessibility_label(move || named())
-        .tooltip(tip(move || {
-            let keys = keys();
-            if keys.is_empty() { label() } else { format!("{}（{keys}）", label()).into() }
-        }))
+        .tooltip(tip(move || with_keys(label(), keys())))
         .size(px(CONTROL))
         .flex_none()
         .items_center()
@@ -386,6 +392,7 @@ pub fn tool(t: Tool, press: impl Fn() + 'static) -> ButtonElement {
             s.bg(move || if on() { selected_bg() } else { theme().foreground.opacity(0.08) })
         })
         .active(|s| s.scale(PRESS))
+        .disabled_style(|s| s.opacity(0.5))
         .focus_visible(ring)
         .on_press(press)
         .child(dynamic(move || icon(glyph())))
@@ -499,6 +506,14 @@ pub fn page_slider(
                         .bg(|| theme().background)
                         .border(px(2.))
                         .border_color(|| theme().primary)
+                })
+                // The thumb's own style has no word for the keyboard's focus.
+                .render_thumb(|_| {
+                    view()
+                        .absolute()
+                        .inset_0()
+                        .rounded_full()
+                        .group_focus_visible(|s| ring(s).outline_offset(px(3.)))
                 }),
         )
 }
@@ -556,6 +571,8 @@ pub fn search(
 
 pub struct Command {
     pub label: Rc<dyn Fn() -> SharedString>,
+    /// The key that does the same.
+    pub keys: Rc<dyn Fn() -> SharedString>,
     /// Apart from the commands before it.
     pub apart: bool,
     pub run: Rc<dyn Fn()>,
@@ -566,7 +583,15 @@ impl Command {
     }
     /// One whose name says what it does now.
     pub fn named(label: impl Fn() -> SharedString + 'static, run: impl Fn() + 'static) -> Self {
-        Self { label: Rc::new(label), apart: false, run: Rc::new(run) }
+        Self {
+            label: Rc::new(label),
+            keys: Rc::new(SharedString::default),
+            apart: false,
+            run: Rc::new(run),
+        }
+    }
+    pub fn keys(self, keys: impl Fn() -> SharedString + 'static) -> Self {
+        Self { keys: Rc::new(keys), ..self }
     }
     pub fn apart(self) -> Self {
         Self { apart: true, ..self }
@@ -581,10 +606,12 @@ pub fn with_menu(trigger: impl IntoElement, commands: Vec<Command>) -> ContextMe
         if c.apart {
             menu = menu.child(menu_separator().h(px(1.)).my_1().bg(|| theme().border));
         }
-        let (run, label) = (c.run, c.label);
+        let (run, label, keys) = (c.run, c.label, c.keys);
+        let (named, held) = (label.clone(), keys.clone());
         menu = menu.child(
             menu_item()
                 .on_select(move || run())
+                .accessibility_label(move || with_keys(named(), held()))
                 .h(px(CONTROL))
                 .px_2()
                 .justify_center()
@@ -592,7 +619,14 @@ pub fn with_menu(trigger: impl IntoElement, commands: Vec<Command>) -> ContextMe
                 .hover(|s| s.bg(|| theme().muted))
                 .focus(|s| s.bg(|| theme().muted))
                 .active(|s| s.bg(pressed_bg))
-                .child(body(move || label())),
+                .child(
+                    view()
+                        .flex_row()
+                        .items_center()
+                        .gap_6()
+                        .child(body(move || label()).flex_1())
+                        .child(caption(move || keys())),
+                ),
         );
     }
     menu
@@ -754,6 +788,11 @@ pub fn bar() -> View {
         .bg(|| theme().background)
 }
 
+/// Tools of a bar that come and go together.
+pub fn tools() -> View {
+    view().flex_none().flex_row().items_center().gap_2()
+}
+
 /// A panel along the right side, which scrolls by itself.
 pub fn side_panel(label: &'static str) -> SidePanel {
     SidePanel(label)
@@ -771,8 +810,12 @@ impl SidePanel {
             .child(scroll().flex_1().child(view().p(px(INSET)).child(content)))
     }
 }
-/// A picture shown whole, on the ground the pages have.
-pub fn preview(picture: impl Fn() -> Option<String> + 'static) -> View {
+/// A picture shown whole, on the ground the pages have; `failed` when it
+/// could not be made.
+pub fn preview(
+    picture: impl Fn() -> Option<String> + 'static,
+    failed: impl Fn() -> bool + 'static,
+) -> View {
     view()
         .w_full()
         .h(px(PREVIEW))
@@ -781,7 +824,10 @@ pub fn preview(picture: impl Fn() -> Option<String> + 'static) -> View {
         .bg(stage_bg)
         .items_center()
         .justify_center()
-        .child(icon_of(Glyph::Book, 24., || theme().muted_foreground.opacity(0.6)))
+        .child(dynamic(move || {
+            let glyph = if failed() { Glyph::Alert } else { Glyph::Book };
+            icon_of(glyph, 24., || theme().muted_foreground.opacity(0.6))
+        }))
         .child(dynamic(move || {
             picture().map(|file| {
                 image(file).absolute().inset_0().object_fit(ResizeMode::Contain)
@@ -911,10 +957,7 @@ fn star(
         // The grid is one stop of Tab: a key does this on a cover.
         .focusable(false)
         .accessibility_label(named)
-        .tooltip(tip(move || {
-            let keys = keys();
-            if keys.is_empty() { label() } else { format!("{}（{keys}）", label()).into() }
-        }))
+        .tooltip(tip(move || with_keys(label(), keys())))
         .absolute()
         .top(px(8.))
         .right(px(8.))
@@ -961,8 +1004,8 @@ fn choice(chosen: Rc<dyn Fn() -> Option<bool>>) -> View {
         .items_center()
         .justify_center()
         .border(px(MARK))
-        .border_color(move || if on() == Some(true) { mark_bg() } else { theme().muted_foreground })
-        .bg(|| theme().background)
+        .border_color(move || if on() == Some(true) { mark_bg() } else { unmarked() })
+        .bg(on_mark)
         .opacity(move || if shown().is_some() { 1f32 } else { 0. })
         .transition_all()
         .duration(motion(FAST))
@@ -1060,8 +1103,11 @@ pub fn strip_tab(
     }
 }
 /// Over the window while files are dragged onto it.
-pub fn drop_wash(on: impl Fn() -> bool + 'static, label: &'static str) -> impl IntoElement {
-    let on = Rc::new(on);
+pub fn drop_wash(
+    on: impl Fn() -> bool + 'static,
+    label: impl Fn() -> SharedString + 'static,
+) -> impl IntoElement {
+    let (on, label) = (Rc::new(on), Rc::new(label));
     let shown = on.clone();
     view()
         .absolute()
@@ -1073,5 +1119,8 @@ pub fn drop_wash(on: impl Fn() -> bool + 'static, label: &'static str) -> impl I
         .opacity(move || if shown() { 1_f32 } else { 0. })
         .transition_opacity()
         .duration(motion(FAST))
-        .child(when(move || on(), move || heading(label)))
+        .child(when(move || on(), move || {
+            let label = label.clone();
+            heading(move || label())
+        }))
 }

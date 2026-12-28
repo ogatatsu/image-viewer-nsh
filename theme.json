@@ -1,17 +1,25 @@
 {
   "cssVars": {
     "light": {
+      "muted-foreground": "oklch(0.46 0 0)",
+      "ring": "oklch(0.46 0 0)",
+      "destructive": "oklch(0.47 0.19 27)",
       "selected": "oklch(0.88 0.045 255)",
       "mark": "oklch(0.55 0.19 255)",
       "on-mark": "oklch(1 0 0)",
+      "unmarked": "oklch(0.46 0 0)",
       "stage": "oklch(0.93 0 0)",
       "favorite": "oklch(0.68 0.16 65)",
       "scrim": "oklch(0 0 0 / 0.3)"
     },
     "dark": {
+      "muted-foreground": "oklch(0.76 0 0)",
+      "ring": "oklch(0.76 0 0)",
+      "destructive": "oklch(0.704 0.191 22.216)",
       "selected": "oklch(0.36 0.06 255)",
       "mark": "oklch(0.62 0.19 255)",
       "on-mark": "oklch(1 0 0)",
+      "unmarked": "oklch(0.46 0 0)",
       "stage": "oklch(0.12 0 0)",
       "favorite": "oklch(0.82 0.16 82)",
       "scrim": "oklch(0 0 0 / 0.55)"

@@ -12,7 +12,7 @@ use crate::ui::{self, Glyph, Tool, size};
 use nsh_core::element::desktop::current_window;
 use nsh_core::element::{ImageSrc, Stored};
 use nsh_core::prelude::*;
-use nsh_core::{AuxClickButton, AuxClickEvent, WheelDelta, WheelEvent};
+use nsh_core::{AuxClickButton, AuxClickEvent, KeyEvent, WheelDelta, WheelEvent};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -239,7 +239,10 @@ impl Reader {
     }
     fn hear(self, news: News) {
         match news {
-            News::Opened(Err(e)) => self.phase.set(Phase::Failed(e)),
+            News::Opened(Err(e)) => {
+                log::warn!("a book did not open: {e}");
+                self.phase.set(Phase::Failed(e))
+            }
             News::Opened(Ok(book)) => {
                 self.names.set(Rc::new(book.names.clone()));
                 let last = book.len() - 1;
@@ -385,17 +388,21 @@ pub fn book_view(state: State, tab: Tab) -> View {
         }
     });
     effect(move || r.remember());
-    let bars = move || !state.full() || r.peek.get();
+    let bars = move || !state.full() || r.peek.get() || state.at_bars.get();
     let room = move || px(if state.full() { 0. } else { size::BAR });
+    // A book that did not open has no bar to leave room for.
+    let below = move || {
+        if r.phase.with(|p| matches!(p, Phase::Failed(_))) { px(0.) } else { room() }
+    };
     view()
         .absolute()
         .inset_0()
         .style_when(move || !r.active.get(), |s| s.hidden())
         .role(AccessibilityRole::TabPanel)
         .label(r.tab.with(|t| t.name.clone()))
-        .child(stage(r).absolute().left(px(0.)).right(px(0.)).top(room).bottom(room))
+        .child(stage(r).absolute().left(px(0.)).right(px(0.)).top(room).bottom(below))
         .child(
-            controls(r)
+            keyed_bar(state, controls(r))
                 // Nothing to turn in a book that did not open.
                 .style_when(move || r.sizes.with(|s| s.is_empty()), |s| s.hidden())
                 .absolute()
@@ -438,7 +445,10 @@ fn stage(r: Reader) -> View {
         .overflow_hidden()
         .bg(ui::stage_bg)
         .on_layout(layout)
-        .on_press(move |e: &PressEvent| r.toward(f32::from(e.position.x) < half()))
+        .on_press(move |e: &PressEvent| {
+            r.state.at_bars.set(false);
+            r.toward(f32::from(e.position.x) < half())
+        })
         .on_aux_click(move |e: &AuxClickEvent| match e.button {
             AuxClickButton::Back => r.turn(-1),
             AuxClickButton::Forward => r.turn(1),
@@ -576,7 +586,7 @@ fn message(r: Reader) -> Option<AnyElement> {
                     explain(&e),
                     vec![
                         close.into_element(),
-                        ui::danger_button("ファイルを削除", || true, move || r.delete())
+                        ui::danger_button("ファイルを削除…", || true, move || r.delete())
                             .into_element(),
                     ],
                 )
@@ -608,7 +618,7 @@ fn explain(error: &str) -> String {
     } else if e.contains("no pictures") {
         "画像が見つかりませんでした。".into()
     } else {
-        format!("ファイルが壊れているか、移動された可能性があります。（{error}）")
+        "ファイルが壊れているか、移動された可能性があります。".into()
     }
 }
 
@@ -675,7 +685,7 @@ fn controls(r: Reader) -> View {
             move || r.flip_cover(),
         ))
         .child(ui::tool(
-            Tool::new("ファイルを削除", Glyph::Trash)
+            Tool::new("ファイルを削除…", Glyph::Trash)
                 .keys(move || state.key_names(Action::BookDelete)),
             move || r.delete(),
         ))
@@ -696,8 +706,31 @@ fn controls(r: Reader) -> View {
             },
         ))
 }
+/// Whether the pointer has the bars of the full screen out.
+fn peeks(state: State) -> bool {
+    state.active.get().and_then(|_| state.reader()).is_some_and(|r| r.peek.get())
+}
 /// Whether the reader shown keeps the window's strip on screen.
 pub fn keeps_strip(state: State) -> bool {
-    let peek = state.active.get().and_then(|_| state.reader()).is_some_and(|r| r.peek.get());
-    !state.full() || state.active.get().is_none() || peek
+    !state.full() || state.active.get().is_none() || peeks(state) || state.at_bars.get()
+}
+/// A bar that full screen puts away, but not while the keyboard is in it. A
+/// press there gives it the focus too, and does not hold it: the pointer has
+/// the bars out by then.
+pub fn keyed_bar(state: State, bar: View) -> View {
+    let handle = element_ref();
+    let hold = move || {
+        if untracked(|| state.full() && !peeks(state)) {
+            state.at_bars.set(true)
+        }
+    };
+    handle.on_focus_in(hold);
+    handle.on_focus_out(move || state.at_bars.set(false));
+    bar.element_ref(&handle)
+        // The focus may be in it still from before it was put away.
+        .on_key_down(move |e: &KeyEvent| {
+            if e.key == "Tab" {
+                hold()
+            }
+        })
 }

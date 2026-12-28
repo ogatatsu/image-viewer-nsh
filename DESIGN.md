@@ -8,11 +8,14 @@ choice, and is as it was left when it shows again.
 
 ## Foundation
 
-- Colors are theme roles only. The app adds six to theme.json: `selected`
-  (a chosen tab, folder or cell), `mark` (the mark of a chosen cover) with `on-mark` for ink on it,
+- Colors are theme roles only. The app adds seven to theme.json: `selected`
+  (a chosen tab, folder or cell), `mark` (the mark of a chosen cover) with `on-mark` for ink on it, `unmarked` (the line
+  of a mark not set, which is `on-mark` inside in dark too: it lies on paper),
   `favorite` (the star of a favorite), `scrim` (what dims the window behind a
   dialog), and `stage` (the surface around the pages,
-  a step off the background so white pages have an edge).
+  a step off the background so white pages have an edge). It also deepens
+  `muted-foreground`, `ring` and `destructive`: text keeps 4.5 to 1 and the
+  ring 3 to 1 on `selected` and `stage` too, not only on the background.
 - Sizes come from `ui::size`: 4 point steps, 28 point controls, 13 point
   text, 6 point corners (4 inside a padded control).
 - One icon family, Lucide, drawn by `ui::icon`.
@@ -28,7 +31,9 @@ choice, and is as it was left when it shows again.
   buttons and 40 points to drag by always keep their room, and the tab shown
   is always in view.
 - A long title is cut around its volume (`ui::title`), which always shows.
-- Icon-only buttons have a name, and a tip with their shortcut.
+- Icon-only buttons have a name, and a tip with their shortcut. A menu shows
+  the first key of a command at its end.
+- What asks something before it acts, or opens a dialog, ends in "…".
 
 ## Shelf
 
@@ -45,7 +50,10 @@ it takes to have the whole cover in view. Favorites are a place of
 their own beside the folders. A star is on a favorite's cover, and comes under
 the pointer on the others. On the right a 248 point panel says what is known
 of the book in focus; it can be put away, and leaves by itself when the covers
-need the room.
+need the room; its button is off then. With several books chosen it tells of
+them together: how many, their size, their titles. The search stays in the bar
+while books are chosen, as "all" is what it finds. As choosing begins or ends the bar's
+buttons change, and the focus one of them had goes to the covers.
 
 ## Reader
 
@@ -53,7 +61,9 @@ Pages are read right to left unless the book is set otherwise, two at a time,
 with the cover alone. A wide page is a spread by itself. The slider runs the
 way the book is read. The book can be deleted from its bar, always after a
 question; its tab closes, and comes back if the file could not go. In full screen the strip and the bar leave the page and
-come back when the pointer touches the top or bottom edge. Dragging the
+come back when the pointer touches the top or bottom edge, or Tab brings the
+keyboard into them: then they stay until it leaves, the page is pressed or
+Escape puts them away. Dragging the
 strip takes the window out of full screen and goes on moving it.
 
 ## Shortcuts
@@ -63,8 +73,8 @@ A command has any number of keys, each a chip with a button to take it off; the
 plus waits for one more and shows its ring meanwhile. A key another command has
 is only taken after a question in the row itself; one with a fixed use says why
 not. Changes hold at once and are saved: there is nothing to confirm. The button
-for the first keys shows only on a changed row, in room of its own, so no row
-moves. Tips and spoken hints name the keys as they are now, with the characters
+for the first keys shows only on a changed row, in room of its own before the keys, so no row
+moves and the pluses line up with the close button. Tips and spoken hints name the keys as they are now, with the characters
 of the keyboard in use. No shortcut runs while the dialog is open.
 
 ## Motion inventory
@@ -90,4 +100,5 @@ of the keyboard in use. No shortcut runs while the dialog is open.
   it. Facts still being read show as "…".
 - The shortcuts dialog: fades in and out by the system's dialog motion. Chips,
   the waiting field and notes in it come at once, as answers to a press.
-- Files dragged over the window: the drop wash fades in over 120 ms.
+- Files dragged over the window: the drop wash fades in over 120 ms. What a
+  drop would do shows once the files are looked at.

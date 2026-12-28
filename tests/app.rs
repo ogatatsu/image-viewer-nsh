@@ -51,7 +51,7 @@ fn shelf_of(library: &Path, first: &str) -> Result<Headless, String> {
 fn shelf_in(mut app: Headless, library: &Path, first: &str) -> Result<Headless, String> {
     app.wait_for("漫画のフォルダを登録してください")?;
     app.on_open_dialog(vec![library.into()])?;
-    app.press("フォルダを登録 >> nth=0")?;
+    app.press("フォルダを登録… >> nth=0")?;
     app.wait_for(first)?;
     Ok(app)
 }
@@ -216,6 +216,8 @@ fn a_broken_book_says_so_and_closes() -> Test {
     let mut app = shelf(&library)?;
     open(&mut app, "label:壊れた本")?;
     app.wait_for("この本を開けません")?;
+    // In words of its own, not the library's.
+    app.wait_for("ファイルが壊れているか、移動された可能性があります。")?;
     app.press("text:タブを閉じる")?;
     app.wait_for("label:本 2")
 }
@@ -419,10 +421,14 @@ fn favorites_are_listed_by_themselves() -> Test {
     let mut app = shelf(&library)?;
     app.press("お気に入り")?;
     app.wait_for("お気に入りはまだありません")?;
+    // The keyboard's way too.
+    app.wait_for("表紙にマウスを重ねて星を押すと、ここに並びます。矢印キーで本に移動して B を押しても追加できます。")?;
     app.press("すべて")?;
     app.wait_for("label:本 10")?;
-    // From the menu of one, and from the reader of another.
+    // From the menu of one, which names the keys, and from the reader of another.
     app.right_click("label:本 10")?;
+    app.wait_for("label:お気に入りに追加（B）")?;
+    app.wait_for("label:開く（Enter）")?;
     app.press("text:お気に入りに追加")?;
     app.press("お気に入り")?;
     app.wait_for_gone("label:本 2", Duration::from_secs(5))?;
@@ -438,7 +444,7 @@ fn favorites_are_listed_by_themselves() -> Test {
     // Both let go at once.
     app.press("text:選択")?;
     app.press("すべて選択")?;
-    app.press("text:お気に入りから外す")?;
+    app.press("label:お気に入りから外す >> nth=0")?;
     app.wait_for("お気に入りはまだありません")
 }
 #[test]
@@ -544,13 +550,13 @@ fn chosen_books_are_deleted_once_confirmed() -> Test {
 
     // Called off, nothing goes.
     app.answer_dialogs_myself();
-    app.press("text:削除")?;
+    app.press("text:削除…")?;
     answer(&mut app, "2冊を削除しますか？", "キャンセル")?;
     app.wait(Duration::from_millis(300))?;
     assert!(at("本 10.zip").exists() && at("sub/本 2.cbz").exists());
     app.wait_for("2冊を選択中")?;
 
-    app.press("text:削除")?;
+    app.press("text:削除…")?;
     answer(&mut app, "2冊を削除しますか？", "ごみ箱へ移す")?;
     app.wait_for_gone("label:本 10", Duration::from_secs(5))?;
     // Its tab went with it.
@@ -612,7 +618,7 @@ fn the_open_book_is_deleted_from_the_reader() -> Test {
     app.wait(Duration::from_millis(300))?;
     app.press_key("enter")?;
     app.wait_for("1 / 3")?;
-    app.press("label:ファイルを削除")?;
+    app.press("label:ファイルを削除…")?;
     answer(&mut app, "「3乙」を削除しますか？", "ごみ箱へ移す")?;
     app.wait_for_gone("label:3乙", Duration::from_secs(5))?;
     app.wait_for("label:4丙")?;
@@ -770,7 +776,7 @@ fn the_keys_of_commands_can_be_changed() -> Test {
     let mut app = shelf_with_keys(&library)?;
     open(&mut app, "label:本 2")?;
     app.wait_for("1 / 9")?;
-    app.press("label:ショートカットの設定")?;
+    app.press("label:ショートカットの設定…")?;
     app.wait_for("キーボードショートカット")?;
     // Only the dialog hears the keys.
     app.press_key("ctrl+w")?;
@@ -809,7 +815,7 @@ fn the_keys_of_commands_can_be_changed() -> Test {
     // The first keys again, all at once.
     app.answer_dialogs_myself();
     app.press_key("ctrl+,")?;
-    app.press("すべて初期設定に戻す")?;
+    app.press("すべて初期設定に戻す…")?;
     answer(&mut app, "すべてのショートカットを初期設定に戻しますか？", "初期設定に戻す")?;
     app.wait_for("id:cover-alone >> text:C")?;
     app.press("label:閉じる >> nth=0")?;
@@ -888,4 +894,118 @@ fn a_folder_that_cannot_be_reached_says_so_until_it_is_back() -> Test {
     std::fs::rename(&away, &drive).unwrap();
     app.press("text:再読み込み")?;
     app.wait_for("label:本 1")
+}
+#[test]
+fn choosing_by_keyboard_goes_on_in_the_covers() -> Test {
+    let library = library();
+    let mut app = shelf(&library)?;
+    app.press("label:本 10")?;
+    // Back from the covers: refresh, details, and the button to choose.
+    for _ in 0..3 {
+        app.press_key("shift+tab")?;
+    }
+    app.press_key("enter")?;
+    app.wait_for("本を選んでください")?;
+    app.wait(Duration::from_millis(100))?;
+    app.press_key("space")?;
+    app.wait_for("1冊を選択中")?;
+    // Out of it by its button, and the keys are the covers' again.
+    app.press_key("shift+tab")?;
+    app.press_key("enter")?;
+    app.wait_for("label:タイトルで検索")?;
+    app.wait(Duration::from_millis(100))?;
+    app.press_key("enter")?;
+    app.wait_for("1 / 4")
+}
+#[test]
+fn the_search_stays_and_narrows_what_is_chosen() -> Test {
+    let library = library();
+    let mut app = shelf(&library)?;
+    let gone = Duration::from_secs(5);
+    app.type_text("label:タイトルで検索", "本 10")?;
+    app.wait_for_gone("label:本 2", gone)?;
+    app.press("text:選択")?;
+    app.wait_for("本を選んでください")?;
+    assert_eq!(app.screen().input_text("label:タイトルで検索")?, Some("本 10"));
+    app.press("すべて選択")?;
+    app.wait_for("1冊を選択中")?;
+    // In the search Delete is for the text.
+    app.answer_dialogs_myself();
+    app.type_text("label:タイトルで検索", " ")?;
+    app.press_key("delete")?;
+    app.wait(Duration::from_millis(300))?;
+    assert!(app.pending_dialog().is_none());
+    // Back in the covers it asks.
+    app.press("label:本 10")?;
+    app.wait_for("本を選んでください")?;
+    app.press("label:本 10")?;
+    app.wait_for("1冊を選択中")?;
+    app.press_key("delete")?;
+    answer(&mut app, "「本 10」を削除しますか？", "キャンセル")
+}
+#[test]
+fn the_details_tell_of_several_chosen_books_together() -> Test {
+    let library = library();
+    let mut app = shelf(&library)?;
+    let size: u64 = ["本 10.zip", "sub/本 2.cbz"]
+        .iter()
+        .map(|f| std::fs::metadata(library.path().join(f)).unwrap().len())
+        .sum();
+    app.press("label:本 10")?;
+    app.wait_for("4ページ")?;
+    app.press_key("ctrl+a")?;
+    app.wait_for("選んだ3冊")?;
+    app.wait_for_gone("ページ数", Duration::from_secs(5))?;
+    // One less: the broken one, of 4 bytes.
+    app.press("label:壊れた本")?;
+    app.wait_for("選んだ2冊")?;
+    app.wait_for(&nsh_app_image_viewer_nsh::data::clock::bytes(size))?;
+    app.press_key("escape")?;
+    app.wait_for("ページ数")
+}
+#[test]
+fn the_details_button_is_off_without_room_for_them() -> Test {
+    let library = library();
+    let mut app = shelf(&library)?;
+    app.wait_for("ページ数")?;
+    app.set_viewport(Size { width: Points(760.), height: Points(600.) })?;
+    app.wait_for_gone("ページ数", Duration::from_secs(5))?;
+    app.press("label:本 10")?;
+    assert!(!app.screen().enabled("label:詳細")?);
+    assert!(!app.screen().selected("label:詳細")?);
+    app.press_key("i")?;
+    app.wait(Duration::from_millis(100))?;
+    assert!(!app.screen().shows("ページ数"));
+    // The key changed nothing behind the scenes.
+    app.press("更新日")?;
+    assert!(!app.screen().enabled("label:詳細")?);
+    Ok(())
+}
+#[test]
+fn the_keyboard_brings_the_bars_of_the_full_screen_back() -> Test {
+    let library = library();
+    let mut app = shelf_in(start_on(Os::Linux), library.path(), "label:本 10")?;
+    open(&mut app, "label:本 2")?;
+    app.wait_for("1 / 9")?;
+    // A window just opened does not stay in full screen.
+    app.wait(Duration::from_millis(1100))?;
+    app.press_key("f")?;
+    app.wait_for("label:全画面を終了")?;
+    // How far they slid is not in the layout: Escape tells. It puts away the
+    // bars the keyboard has out, and only then leaves full screen.
+    let settle = Duration::from_millis(300);
+    app.press_key("tab")?;
+    app.press_key("tab")?;
+    app.wait(settle)?;
+    app.press_key("escape")?;
+    app.wait(settle)?;
+    assert!(app.screen().matches("label:全画面を終了")?);
+    // Tab has them back, from where the focus was.
+    app.press_key("tab")?;
+    app.wait(settle)?;
+    app.press_key("escape")?;
+    app.wait(settle)?;
+    assert!(app.screen().matches("label:全画面を終了")?);
+    app.press_key("escape")?;
+    app.wait_for("label:全画面")
 }

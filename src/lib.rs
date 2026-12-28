@@ -107,6 +107,11 @@ fn content(s: State) -> impl IntoElement {
             }
         }
     });
+    effect(move || {
+        if !s.full() {
+            s.at_bars.set(false)
+        }
+    });
     bind_keys(s, window);
     if s.unread {
         spawn(async {
@@ -120,16 +125,31 @@ fn content(s: State) -> impl IntoElement {
         });
     }
     let dragged = signal(false);
+    // What a drop would do, once the files are looked at.
+    let invite = signal("");
+    let drags = signal(0u64);
     view()
         .flex_1()
         .overflow_hidden()
         .bg(|| nsh_base::theme().background)
-        .on_file_drag_enter(move |_: &nsh_core::element::FileDragEvent| dragged.set(true))
+        .on_file_drag_enter(move |e: &nsh_core::element::FileDragEvent| {
+            drags.update(|n| *n += 1);
+            invite.set("");
+            dragged.set(true);
+            let mine = drags.get_untracked();
+            let paths = dropped(&e.uris);
+            let register = s.active.get_untracked().is_none();
+            spawn(async move {
+                let said = blocking(move || state::invitation(paths, register)).await;
+                if drags.get_untracked() == mine {
+                    invite.set(said.unwrap_or_default())
+                }
+            });
+        })
         .on_file_drag_leave(move |_: &()| dragged.set(false))
         .on_file_drop(move |e: &FileDropEvent| {
             dragged.set(false);
-            let paths = e.uris.iter().filter_map(|u| nsh_core::access::file_url_path(u)).collect();
-            s.take(paths, s.active.get_untracked().is_none())
+            s.take(dropped(&e.uris), s.active.get_untracked().is_none())
         })
         .child(
             view()
@@ -147,8 +167,8 @@ fn content(s: State) -> impl IntoElement {
             |t: &Tab| t.id,
             move |t, _| reader::book_view(s, t.get_untracked()),
         ))
-        .child(strip(s))
-        .child(ui::drop_wash(move || dragged.get(), "ドロップして開く"))
+        .child(reader::keyed_bar(s, strip(s)))
+        .child(ui::drop_wash(move || dragged.get(), move || invite.get().into()))
         .child(when(s.keys_open, move || {
             // The covers get back the focus the dialog had.
             cleanup(move || {
@@ -158,6 +178,10 @@ fn content(s: State) -> impl IntoElement {
             });
             shortcuts::dialog(s)
         }))
+}
+
+fn dropped(uris: &[String]) -> Vec<std::path::PathBuf> {
+    uris.iter().filter_map(|u| nsh_core::access::file_url_path(u)).collect()
 }
 
 /// The least of the strip that stays free to drag the window by.
@@ -288,11 +312,11 @@ fn strip(s: State) -> View {
             move || s.open_shelf(Place::All),
         ))
         .child(ui::tool(
-            Tool::new("ファイルを開く", Glyph::Open).keys(move || s.key_names(Action::OpenFile)),
+            Tool::new("ファイルを開く…", Glyph::Open).keys(move || s.key_names(Action::OpenFile)),
             move || s.ask_books(),
         ))
         .child(ui::tool(
-            Tool::new("ショートカットの設定", Glyph::Keyboard)
+            Tool::new("ショートカットの設定…", Glyph::Keyboard)
                 .keys(move || s.key_names(Action::Shortcuts)),
             move || s.keys_open.set(true),
         ))
@@ -410,17 +434,14 @@ fn bind_keys(s: State, window: WindowRef) {
             bind(Action::Rescan, once, Rc::new(move || s.rescan()));
             bind(Action::Search, once, Rc::new(move || h.search.focus()));
             bind(Action::ChooseAll, once, Rc::new(move || h.choose_all()));
-            bind(Action::Details, once, Rc::new(move || s.set(|s| s.details = !s.details)));
+            bind(Action::Details, once, Rc::new(move || h.flip_details()));
             if h.choosing.get() {
                 // Also from a button of the bar, which holds the focus once
-                // pressed, and after a search: its field has gone by now.
-                let over = KeyOptions {
-                    when: When::Always,
-                    over_focused: OverFocused::Always,
-                    ..Default::default()
-                };
+                // pressed. In the search the key edits the text.
+                let over = KeyOptions { over_focused: OverFocused::Always, ..Default::default() };
                 bind(Action::ShelfDelete, over, Rc::new(move || h.delete_chosen()));
-                on_key_with("escape", over, move |_| h.choose(false));
+                let anywhere = KeyOptions { when: When::Always, ..over };
+                on_key_with("escape", anywhere, move |_| h.choose(false));
             } else if s.full() {
                 let full = window.clone();
                 on_key_with("escape", KeyOptions::default(), move |_| flip_full(&full));
@@ -450,7 +471,14 @@ fn bind_keys(s: State, window: WindowRef) {
         }
         if s.full() {
             let full = window.clone();
-            on_key("escape", move |_| flip_full(&full))
+            on_key("escape", move |_| {
+                // The bars the keyboard has out go first.
+                if s.at_bars.get_untracked() {
+                    s.at_bars.set(false)
+                } else {
+                    flip_full(&full)
+                }
+            })
         }
     });
 }
