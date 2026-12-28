@@ -321,6 +321,20 @@ fn books(h: Shelf) -> View {
         keeps.set(true);
         focus_to.set(Some(to))
     };
+    // The list keeps the cell of the book in focus out of view, hidden, and
+    // makes others as it scrolls to them: neither takes the focus until it
+    // shows. One still waiting for it is told again then.
+    effect(move || {
+        let (from, to) = visible.get();
+        untracked(|| {
+            if let Some(at) = focus_to.get()
+                && h.showing()
+                && (from..=to).contains(&at)
+            {
+                focus_to.set(Some(at))
+            }
+        })
+    });
     // Laid out anew at another width, in another order, or with books gone from
     // among them, they get back the focus they had.
     let many = computed(move || shown.with(|b| b.len()));

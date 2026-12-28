@@ -1339,3 +1339,29 @@ fn a_shelf_stays_where_it_was_scrolled_to_under_the_shortcuts() -> Test {
     assert!(app.screen().matches("第02巻")?);
     Ok(())
 }
+/// The list keeps the cover of the book in focus, hidden, where it is.
+#[test]
+fn one_arrow_gives_the_focus_to_a_book_far_out_of_view() -> Test {
+    let library = tempfile::tempdir().unwrap();
+    let one = library.path().join("第001巻.zip");
+    zip(&one, &[(70, 100)]);
+    for i in 2..=200 {
+        std::fs::copy(&one, library.path().join(format!("第{i:03}巻.zip"))).unwrap();
+    }
+    let mut app = shelf_of(library.path(), "label:第001巻")?;
+    let still = |app: &mut Headless| app.wait(Duration::from_millis(400));
+    app.press("label:第002巻")?;
+    still(&mut app)?;
+    app.scroll("id:shelf", Points(4000.))?;
+    app.press_key("ctrl+t")?;
+    still(&mut app)?;
+    app.press_key("ctrl+shift+tab")?;
+    still(&mut app)?;
+    assert!(!app.screen().matches("id:shelf >> label:第002巻")?);
+    app.press_key("right")?;
+    still(&mut app)?;
+    app.press_key("enter")?;
+    app.wait_for("1 / 1")?;
+    assert!(app.screen().matches("第002巻")?);
+    Ok(())
+}
