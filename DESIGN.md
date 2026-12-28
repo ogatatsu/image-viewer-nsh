@@ -50,15 +50,19 @@ it takes to have the whole cover in view. Favorites are a place of
 their own beside the folders. A star is on a favorite's cover, and comes under
 the pointer on the others. On the right a 248 point panel says what is known
 of the book in focus; it can be put away, and leaves by itself when the covers
-need the room; its button is off then. With several books chosen it tells of
-them together: how many, their size, their titles. The search stays in the bar
-while books are chosen, as "all" is what it finds. As choosing begins or ends the bar's
+need the room; its button is off then. With one book chosen it tells of that
+one, wherever the focus is; with several of them together: how many, their size,
+their titles. What is done to a chosen book, by key or menu, is done to all that
+are chosen. The search stays in the bar
+while books are chosen, as "all" is what it finds; Escape or the button in it clears it, and down leaves
+it for the covers. Choosing is off where there are no books. As choosing begins or ends the bar's
 buttons change, and the focus one of them had goes to the covers.
 
 ## Reader
 
 Pages are read right to left unless the book is set otherwise, two at a time,
-with the cover alone. A wide page is a spread by itself. The slider runs the
+with the cover alone; that button is off page by page. The pages are no stop of
+Tab, as the keys turn them anyway. A wide page is a spread by itself. The slider runs the
 way the book is read. The book can be deleted from its bar, always after a
 question; its tab closes, and comes back if the file could not go. In full screen the strip and the bar leave the page and
 come back when the pointer touches the top or bottom edge, or Tab brings the
@@ -94,8 +98,8 @@ of the keyboard in use. No shortcut runs while the dialog is open.
   ease-out; instant under reduced motion.
 - Tabs: the strip scrolls to the tab shown; at once under reduced motion.
 - Opening a book: a spinner, only after 200 ms.
-- Scanning: the refresh icon spins; under reduced motion only its label
-  changes.
+- Scanning: the icon of the refresh button spins, and the button stays, with its
+  focus; under reduced motion only its label changes.
 - The details panel: in and out at once, as the covers are laid out anew with
   it. Facts still being read show as "…".
 - The shortcuts dialog: fades in and out by the system's dialog motion. Chips,

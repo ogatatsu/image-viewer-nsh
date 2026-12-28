@@ -493,6 +493,10 @@ impl State {
         std::thread::spawn(move || keeping.take(number, work));
     }
     pub fn add_folders(self, folders: Vec<PathBuf>) {
+        // One registered already is shown.
+        let known = self.settings.with_untracked(|s| {
+            folders.iter().rev().find_map(|f| s.folders.iter().find(|g| same(f, g)).cloned())
+        });
         let new: Vec<_> = self.settings.with_untracked(|s| {
             folders.into_iter().filter(|f| !s.folders.iter().any(|g| same(f, g))).collect()
         });
@@ -501,6 +505,9 @@ impl State {
             self.here().place.set(Place::Folder(last));
             self.active.set(None);
             self.rescan()
+        } else if let Some(known) = known {
+            self.here().place.set(Place::Folder(known));
+            self.active.set(None)
         }
     }
     pub fn remove_folder(self, folder: &Path) {

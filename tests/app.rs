@@ -995,7 +995,6 @@ fn the_keyboard_brings_the_bars_of_the_full_screen_back() -> Test {
     // bars the keyboard has out, and only then leaves full screen.
     let settle = Duration::from_millis(300);
     app.press_key("tab")?;
-    app.press_key("tab")?;
     app.wait(settle)?;
     app.press_key("escape")?;
     app.wait(settle)?;
@@ -1095,4 +1094,152 @@ fn a_folder_without_pictures_has_nothing_to_delete() -> Test {
     app.wait_for("この本を開けません")?;
     assert!(other.path().join("本.zip").exists());
     Ok(())
+}
+#[test]
+fn space_never_goes_back_in_a_book_read_to_the_right() -> Test {
+    let library = library();
+    let mut app = shelf(&library)?;
+    open(&mut app, "label:本 2")?;
+    app.wait_for("1 / 9")?;
+    app.press_key("r")?;
+    app.press_key("d")?;
+    app.press_key("down")?;
+    app.wait_for("2 / 9")?;
+    // The page itself is no stop of Tab: Space pressed its left side there,
+    // and went back.
+    app.press_key("tab")?;
+    app.press_key("space")?;
+    app.wait(Duration::from_millis(300))?;
+    assert!(app.screen().shows("2 / 9"));
+    Ok(())
+}
+#[test]
+fn the_cover_alone_is_off_page_by_page() -> Test {
+    let library = library();
+    let mut app = shelf(&library)?;
+    open(&mut app, "label:本 2")?;
+    app.wait_for("1 / 9")?;
+    assert!(app.screen().selected("label:表紙を1ページで表示")?);
+    app.press("単ページ")?;
+    app.wait(Duration::from_millis(100))?;
+    assert!(!app.screen().enabled("label:表紙を1ページで表示")?);
+    assert!(!app.screen().selected("label:表紙を1ページで表示")?);
+    // Its key changes nothing behind the scenes.
+    app.press_key("c")?;
+    app.press("見開き")?;
+    app.wait(Duration::from_millis(100))?;
+    assert!(app.screen().selected("label:表紙を1ページで表示")?);
+    app.wait_for("1 / 9")
+}
+#[test]
+fn the_search_is_left_for_the_covers_and_cleared() -> Test {
+    let library = library();
+    let mut app = shelf(&library)?;
+    let gone = Duration::from_secs(5);
+    let field = "label:タイトルで検索";
+    app.type_text(field, "本 2")?;
+    app.wait_for_gone("label:本 10", gone)?;
+    app.press_key("down")?;
+    app.wait(Duration::from_millis(200))?;
+    app.press_key("enter")?;
+    app.wait_for("1 / 9")?;
+    app.press_key("ctrl+w")?;
+    // Escape clears it, and the covers have the keys.
+    app.press_key("ctrl+f")?;
+    app.press_key("escape")?;
+    app.wait_for("label:本 10")?;
+    assert_eq!(app.screen().input_text(field)?.unwrap_or_default(), "");
+    app.wait(Duration::from_millis(200))?;
+    app.press_key("end")?;
+    app.press_key("enter")?;
+    app.wait_for("1 / 4")?;
+    app.press_key("ctrl+w")?;
+    // So does its button, which is there only with text.
+    assert!(!app.screen().matches("label:入力を消す")?);
+    app.type_text(field, "本 2")?;
+    app.wait_for_gone("label:本 10", gone)?;
+    app.press("label:入力を消す")?;
+    app.wait_for("label:本 10")?;
+    app.wait_for_gone("label:入力を消す", gone)
+}
+#[test]
+fn nothing_is_chosen_where_there_are_no_books() -> Test {
+    let library = library();
+    let mut app = shelf(&library)?;
+    app.type_text("label:タイトルで検索", "ない本")?;
+    app.wait_for("見つかりません")?;
+    assert!(!app.screen().enabled("text:選択")?);
+    app.press("お気に入り")?;
+    app.press_key("ctrl+a")?;
+    app.wait(Duration::from_millis(100))?;
+    assert!(!app.screen().matches("すべて選択")?);
+    app.press("すべて")?;
+    app.press("検索を消す")?;
+    app.wait_for("label:本 2")?;
+    assert!(app.screen().enabled("text:選択")?);
+    Ok(())
+}
+#[test]
+fn a_favorite_s_key_and_menu_are_for_all_that_are_chosen() -> Test {
+    let library = library();
+    let mut app = shelf(&library)?;
+    app.press("label:本 2")?;
+    app.press_key("ctrl+space")?;
+    app.press_key("right")?;
+    app.press_key("ctrl+space")?;
+    app.wait_for("2冊を選択中")?;
+    app.press_key("b")?;
+    app.press("お気に入り")?;
+    app.wait_for("label:本 2")?;
+    app.wait_for("label:本 10")?;
+    app.wait_for_gone("label:壊れた本", Duration::from_secs(5))?;
+    // Both go by the menu of one, which says that it is chosen.
+    app.right_click("label:本 2")?;
+    app.wait_for("text:選択を外す")?;
+    app.press("text:お気に入りから外す")?;
+    app.wait_for("お気に入りはまだありません")
+}
+#[test]
+fn the_details_tell_of_the_one_book_chosen() -> Test {
+    let library = library();
+    let mut app = shelf(&library)?;
+    app.press("label:本 2")?;
+    app.wait_for("9ページ")?;
+    app.press_key("ctrl+space")?;
+    app.press_key("right")?;
+    app.wait(Duration::from_millis(500))?;
+    app.wait_for("9ページ")?;
+    app.press_key("escape")?;
+    app.wait_for("4ページ")
+}
+#[test]
+fn a_folder_registered_already_is_shown() -> Test {
+    let library = library();
+    let mut app = shelf(&library)?;
+    app.press("すべて")?;
+    app.type_text("label:タイトルで検索", "ない本")?;
+    app.wait_for("見つかりません")?;
+    app.press("検索を消す")?;
+    let name = library.path().file_name().unwrap().to_string_lossy().into_owned();
+    let row = format!("label:{name}");
+    app.wait(Duration::from_millis(100))?;
+    assert!(!app.screen().selected(&row)?);
+    app.on_open_dialog(vec![library.path().into()])?;
+    app.press("フォルダを登録… >> nth=0")?;
+    app.wait(Duration::from_millis(500))?;
+    assert!(app.screen().selected(&row)?);
+    Ok(())
+}
+#[test]
+fn reading_the_folders_again_keeps_the_focus_on_its_button() -> Test {
+    let library = library();
+    let mut app = shelf(&library)?;
+    app.press("label:本 10")?;
+    app.press_key("shift+tab")?;
+    app.press_key("enter")?;
+    app.wait(Duration::from_millis(500))?;
+    // One further back is the button of the details.
+    app.press_key("shift+tab")?;
+    app.press_key("enter")?;
+    app.wait_for_gone("ページ数", Duration::from_secs(5))
 }

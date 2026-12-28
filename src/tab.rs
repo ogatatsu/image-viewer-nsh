@@ -163,6 +163,10 @@ impl Shelf {
     }
     pub fn choose_all(self) {
         let shown = untracked(|| self.shown());
+        // There is nothing to begin with.
+        if shown.is_empty() {
+            return;
+        }
         batch(|| {
             self.choosing.set(true);
             self.chosen.update(|c| c.extend(shown.iter().map(|i| i.path.clone())))
@@ -173,6 +177,12 @@ impl Shelf {
     pub fn chosen_shown(self) -> Vec<Item> {
         let shown = self.shown();
         self.chosen.with(|c| shown.iter().filter(|i| c.contains(&i.path)).cloned().collect())
+    }
+    /// Makes the chosen books favorites, or if all are lets them go.
+    pub fn flip_chosen(self) {
+        let books = untracked(|| self.chosen_shown());
+        let all = untracked(|| books.iter().all(|b| self.state.is_favorite(&b.path)));
+        self.state.mark(books.iter().map(|b| b.path.as_path()), !all)
     }
     pub fn delete_chosen(self) {
         self.state.delete(untracked(|| self.chosen_shown()), Some(self.id))

@@ -6,7 +6,7 @@ use nsh_base::{
 };
 use nsh_core::element::{AdaptiveColor, ImageSrc, StyleRefinement};
 use nsh_core::geometry::Axis;
-use nsh_core::keymap::{Key, Keystroke};
+use nsh_core::keymap::{Key, Keystroke, When};
 use nsh_core::prelude::*;
 use nsh_core::{KeyCapture, KeyEvent};
 use std::cell::RefCell;
@@ -265,7 +265,7 @@ pub fn text_button(
     glyph: Option<Glyph>,
     primary: bool,
     press: impl Fn() + 'static,
-) -> impl IntoElement {
+) -> ButtonElement {
     let ink = move || if primary { theme().primary_foreground } else { theme().foreground };
     button()
         .h(px(CONTROL))
@@ -285,6 +285,7 @@ pub fn text_button(
             })
         })
         .active(|s| s.scale(PRESS))
+        .disabled_style(|s| s.opacity(0.5))
         .focus_visible(ring)
         .on_press(press)
         .children(glyph.map(|g| icon_of(g, ICON, ink)))
@@ -355,6 +356,8 @@ pub struct Tool {
     pub glyph: Rc<dyn Fn() -> Glyph>,
     /// A tool that stays on, and says so.
     pub selected: Option<Rc<dyn Fn() -> bool>>,
+    /// At work: its icon gives way to one that turns.
+    pub busy: Option<Rc<dyn Fn() -> bool>>,
 }
 impl Tool {
     pub fn new(label: &'static str, glyph: Glyph) -> Self {
@@ -363,6 +366,7 @@ impl Tool {
             keys: Rc::new(SharedString::default),
             glyph: Rc::new(move || glyph),
             selected: None,
+            busy: None,
         }
     }
     pub fn keys(self, keys: impl Fn() -> SharedString + 'static) -> Self {
@@ -370,7 +374,7 @@ impl Tool {
     }
 }
 pub fn tool(t: Tool, press: impl Fn() + 'static) -> ButtonElement {
-    let Tool { label, keys, glyph, selected } = t;
+    let Tool { label, keys, glyph, selected, busy } = t;
     let named = label.clone();
     let on = Rc::new(move || selected.as_ref().is_some_and(|s| s()));
     let (on1, on2) = (on.clone(), on.clone());
@@ -395,7 +399,13 @@ pub fn tool(t: Tool, press: impl Fn() + 'static) -> ButtonElement {
         .disabled_style(|s| s.opacity(0.5))
         .focus_visible(ring)
         .on_press(press)
-        .child(dynamic(move || icon(glyph())))
+        .child(dynamic(move || {
+            if busy.as_ref().is_some_and(|b| b()) {
+                spinning(|| true).into_element()
+            } else {
+                icon(glyph()).into_element()
+            }
+        }))
 }
 
 /// A small exclusive choice, drawn as one silhouette with the chosen option
@@ -518,13 +528,26 @@ pub fn page_slider(
         )
 }
 
-/// A search field with its icon. `down` leaves it for what it found.
+/// A search field with its icon, and a button to clear it once there is text.
+/// `down` leaves it for what it found; so does Escape, which clears it.
 pub fn search(
     label: &'static str,
     handle: &ElementRef,
     value: Signal<String>,
-    down: impl Fn() + 'static,
+    down: impl Fn() + Copy + 'static,
 ) -> impl IntoElement {
+    let field = *handle;
+    // On Windows a field of one line tells nobody of the arrows: they are
+    // bound while it has the focus.
+    let typing = signal(false);
+    field.on_focus_in(move || typing.set(true));
+    field.on_focus_out(move || typing.set(false));
+    effect(move || {
+        if typing.get() {
+            let options = KeyOptions { when: When::Always, ..Default::default() };
+            on_key_with("down", options, move |_| down())
+        }
+    });
     view()
         .w(px(SEARCH))
         .flex_shrink(1.)
@@ -535,9 +558,11 @@ pub fn search(
                 .label(label)
                 .value(move || value.get())
                 .on_change(move |v: &str| value.set(v.to_owned()))
-                .on_key_down(move |e: &nsh_core::KeyEvent| {
-                    if e.key == "ArrowDown" {
-                        down()
+                .on_key_press(move |key: &str| {
+                    if key == "Escape" {
+                        value.set(String::new());
+                        // Once the field has let go of the focus.
+                        drop(set_timeout(std::time::Duration::from_millis(30), down))
                     }
                 })
                 .placeholder(label)
@@ -546,7 +571,7 @@ pub fn search(
                 .w_full()
                 .h(px(CONTROL))
                 .pl(px(ICON + 14.))
-                .pr_2()
+                .pr(px(CONTROL))
                 .text_size(px(TEXT))
                 .text_color(|| theme().foreground)
                 .bg(|| theme().background)
@@ -565,6 +590,28 @@ pub fn search(
                 .pointer_events(nsh_core::PointerEvents::None)
                 .child(quiet_icon(Glyph::Search)),
         )
+        .child(when(move || value.with(|v| !v.is_empty()), move || {
+            button()
+                .accessibility_label("入力を消す")
+                .tooltip(tip(|| "入力を消す（Esc）".into()))
+                .absolute()
+                .right(px(4.))
+                .top(px((CONTROL - 20.) / 2.))
+                .size(px(20.))
+                .items_center()
+                .justify_center()
+                .rounded(px(RADIUS_INSET))
+                .transition_colors()
+                .duration(motion(FAST))
+                .hover(|s| s.bg(|| theme().foreground.opacity(0.12)))
+                .active(|s| s.scale(PRESS))
+                .focus_visible(ring)
+                .on_press(move || {
+                    value.set(String::new());
+                    field.focus()
+                })
+                .child(icon_of(Glyph::Close, 14., || theme().muted_foreground))
+        }))
 }
 
 // Menus.

@@ -207,8 +207,11 @@ impl Reader {
         self.rtl.set(rtl);
         self.state.set(|s| s.rtl = rtl)
     }
+    /// Page by page every page is alone: there is nothing to change.
     pub fn flip_cover(self) {
-        self.cover_alone.update(|c| *c = !*c)
+        if self.state.settings.with_untracked(|s| s.double) {
+            self.cover_alone.update(|c| *c = !*c)
+        }
     }
 
     /// Opens the book and keeps its news coming in.
@@ -445,9 +448,16 @@ fn stage(r: Reader) -> View {
         .overflow_hidden()
         .bg(ui::stage_bg)
         .on_layout(layout)
+        // The keys turn pages wherever the focus is: it has no use here.
+        .focusable(false)
         .on_press(move |e: &PressEvent| {
             r.state.at_bars.set(false);
-            r.toward(f32::from(e.position.x) < half())
+            // A screen reader presses no side.
+            if e.clicks == 0 {
+                r.turn(1)
+            } else {
+                r.toward(f32::from(e.position.x) < half())
+            }
         })
         .on_aux_click(move |e: &AuxClickEvent| match e.button {
             AuxClickButton::Back => r.turn(-1),
@@ -627,6 +637,7 @@ fn controls(r: Reader) -> View {
     let state = r.state;
     let book = r.shelved;
     let favorite = move || book.with(|b| b.as_ref().is_some_and(|b| state.is_favorite(b)));
+    let double = move || state.settings.with(|s| s.double);
     ui::bar()
         .gap_3()
         .child(
@@ -651,7 +662,7 @@ fn controls(r: Reader) -> View {
         .child(ui::segmented(
             "ページの並べ方",
             &[(true, "見開き"), (false, "単ページ")],
-            move || state.settings.with(|s| s.double),
+            double,
             move |double| state.set(|s| s.double = double),
         ))
         .child(ui::segmented(
@@ -677,14 +688,18 @@ fn controls(r: Reader) -> View {
                 )
             },
         ))
-        .child(ui::tool(
-            Tool {
-                selected: Some(Rc::new(move || r.cover_alone.get())),
-                ..Tool::new("表紙を1ページで表示", Glyph::Cover)
-                    .keys(move || state.key_names(Action::CoverAlone))
-            },
-            move || r.flip_cover(),
-        ))
+        // On only while it shows; off page by page, where it changes nothing.
+        .child(
+            ui::tool(
+                Tool {
+                    selected: Some(Rc::new(move || double() && r.cover_alone.get())),
+                    ..Tool::new("表紙を1ページで表示", Glyph::Cover)
+                        .keys(move || state.key_names(Action::CoverAlone))
+                },
+                move || r.flip_cover(),
+            )
+            .disabled(move || !double()),
+        )
         .child(ui::tool(
             Tool::new("ファイルを削除…", Glyph::Trash)
                 .keys(move || state.key_names(Action::BookDelete)),

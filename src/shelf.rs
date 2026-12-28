@@ -37,7 +37,10 @@ pub fn shelf(h: Shelf) -> View {
                     ui::bar()
                         // It stays while books are chosen: it says what "all" is.
                         .child(ui::search("タイトルで検索", &h.search, h.query, move || {
-                            h.to_covers.update(|n| *n += 1)
+                            // With no covers the focus would wait for some.
+                            if untracked(|| !h.shown().is_empty()) {
+                                h.to_covers.update(|n| *n += 1)
+                            }
                         }))
                         .child(view().flex_1())
                         .child(when(h.choosing, move || chooser(h)).otherwise(move || toolbar(h))),
@@ -64,6 +67,9 @@ fn sidebar(h: Shelf) -> View {
         let missing = move || {
             at.with(|p| matches!(p, Place::Folder(f) if s.missing.with(|m| m.contains(f))))
         };
+        let many = computed(move || {
+            at.with(|p| s.items.with(|items| items.iter().filter(|i| s.is_in(i, p)).count()))
+        });
         let row = ui::nav_row(
             glyph,
             move || name.clone(),
@@ -71,13 +77,14 @@ fn sidebar(h: Shelf) -> View {
                 if missing() {
                     return "未接続".into();
                 }
-                at.with(|p| s.items.with(|items| items.iter().filter(|i| s.is_in(i, p)).count()))
-                    .to_string()
-                    .into()
+                many.get().to_string().into()
             },
             move || at.with(|p| h.place.with(|q| p == q)),
             move || h.place.set(at.with(|p| p.clone())),
         )
+        .accessibility_description(move || -> SharedString {
+            if missing() { "未接続".into() } else { format!("{}冊", many.get()).into() }
+        })
         .on_mouse_up(move |e: &MouseEvent| {
             if e.button == Some(MouseButton::Middle) {
                 beside()
@@ -130,6 +137,7 @@ fn chooser(h: Shelf) -> View {
         let books = h.chosen_shown();
         !books.is_empty() && books.iter().all(|b| s.is_favorite(&b.path))
     });
+    let none = computed(move || h.shown().is_empty());
     ui::tools()
         .child(
             ui::body(move || match count.get() {
@@ -138,7 +146,10 @@ fn chooser(h: Shelf) -> View {
             })
             .accessibility_live_region(|| nsh_core::LiveRegion::Polite),
         )
-        .child(ui::text_button("すべて選択", None, false, move || h.choose_all()))
+        .child(
+            ui::text_button("すべて選択", None, false, move || h.choose_all())
+                .disabled(move || none.get()),
+        )
         // An icon as elsewhere: the search needs the room in a narrow window.
         .child(
             ui::tool(
@@ -147,10 +158,7 @@ fn chooser(h: Shelf) -> View {
                     glyph: Rc::new(move || if all.get() { Glyph::Starred } else { Glyph::Star }),
                     ..Tool::new("", Glyph::Star)
                 },
-                move || {
-                    let books = untracked(|| h.chosen_shown());
-                    s.mark(books.iter().map(|b| b.path.as_path()), !all.get_untracked())
-                },
+                move || h.flip_chosen(),
             )
             .disabled(move || count.get() == 0),
         )
@@ -160,6 +168,7 @@ fn chooser(h: Shelf) -> View {
 
 fn toolbar(h: Shelf) -> View {
     let s = h.state;
+    let none = computed(move || h.shown().is_empty());
     ui::tools()
         .child(ui::segmented(
             "並べ替え",
@@ -167,7 +176,10 @@ fn toolbar(h: Shelf) -> View {
             move || h.sort.get(),
             move |sort| h.sort_by(sort),
         ))
-        .child(ui::text_button("選択", None, false, move || h.choose(true)))
+        .child(
+            ui::text_button("選択", None, false, move || h.choose(true))
+                .disabled(move || none.get()),
+        )
         // On only while the panel shows; off where it has no room.
         .child(
             ui::tool(
@@ -179,21 +191,21 @@ fn toolbar(h: Shelf) -> View {
             )
             .disabled(move || !h.roomy.get()),
         )
-        .child(when(s.scanning, || {
-            view()
-                .size(px(size::CONTROL))
-                .items_center()
-                .justify_center()
-                .role(AccessibilityRole::Progressbar)
-                .label("フォルダを調べています")
-                .child(ui::spinning(|| true))
-        })
-        .otherwise(move || {
-            ui::tool(
-                Tool::new("再読み込み", Glyph::Refresh).keys(move || s.key_names(Action::Rescan)),
-                move || s.rescan(),
-            )
-        }))
+        // The same button while it works: it keeps the focus.
+        .child(ui::tool(
+            Tool {
+                label: Rc::new(move || {
+                    if s.scanning.get() { "フォルダを調べています" } else { "再読み込み" }.into()
+                }),
+                busy: Some(Rc::new(move || s.scanning.get())),
+                ..Tool::new("", Glyph::Refresh).keys(move || s.key_names(Action::Rescan))
+            },
+            move || {
+                if !s.scanning.get_untracked() {
+                    s.rescan()
+                }
+            },
+        ))
 }
 
 fn books(h: Shelf) -> View {
@@ -425,14 +437,26 @@ fn books(h: Shelf) -> View {
             }
         };
         bind(Action::Toggle, |h, item| h.toggle(&item.path));
-        bind(Action::ShelfFavorite, |h, item| h.state.flip_favorite(&item.path));
+        bind(Action::ShelfFavorite, |h, item| {
+            if untracked(|| h.chosen_shown().is_empty()) {
+                h.state.flip_favorite(&item.path)
+            } else {
+                h.flip_chosen()
+            }
+        });
         // With books chosen the key is theirs, wherever the focus is.
         if !h.choosing.get() {
             bind(Action::ShelfDelete, delete)
         }
     });
+    // Whether the chosen books are all favorites.
+    let marked = computed(move || {
+        shown.with(|b| {
+            h.chosen.with(|c| b.iter().filter(|i| c.contains(&i.path)).all(|i| s.is_favorite(&i.path)))
+        })
+    });
     let grid = move || {
-        list(count, move |at| cell(h, shown, width, at, current, focus_to))
+        list(count, move |at| cell(h, shown, width, at, current, focus_to, marked))
             .columns(columns.get())
             .keys(move || shown.with(|b| b.iter().map(|i| i.path.clone()).collect::<Vec<_>>()))
             .estimated_item_size(px(size::COVER * size::COVER_RATIO + size::CELL_TEXT + size::COVER_GAP))
@@ -558,6 +582,7 @@ fn cell(
     at: Position,
     current: Signal<usize>,
     focus_to: Signal<Option<usize>>,
+    marked: Memo<bool>,
 ) -> impl IntoElement {
     let s = h.state;
     let item = computed(move || shown.with(|b| b.get(at.index()).cloned()));
@@ -648,6 +673,10 @@ fn cell(
         }
     });
     let path = move || item.get_untracked().map(|i| i.path);
+    // The menu of a chosen book is for all that are chosen, as deleting is.
+    let chosen = move || {
+        item.with(|i| i.as_ref().is_some_and(|i| h.chosen.with(|c| c.contains(&i.path))))
+    };
     ui::with_menu(
         cover,
         vec![
@@ -665,14 +694,18 @@ fn cell(
             }),
             Command::named(
                 move || {
-                    let on = item.with(|i| i.as_ref().is_some_and(|i| s.is_favorite(&i.path)));
+                    let on = if chosen() {
+                        marked.get()
+                    } else {
+                        item.with(|i| i.as_ref().is_some_and(|i| s.is_favorite(&i.path)))
+                    };
                     ui::favorite_label(on).into()
                 },
-                flip_favorite,
+                move || if untracked(chosen) { h.flip_chosen() } else { flip_favorite() },
             )
             .keys(move || s.key_name(Action::ShelfFavorite))
             .apart(),
-            Command::new("選択", move || {
+            Command::named(move || if chosen() { "選択を外す" } else { "選択" }.into(), move || {
                 if let Some(path) = path() {
                     h.toggle(&path)
                 }
