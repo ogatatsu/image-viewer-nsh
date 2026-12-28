@@ -25,6 +25,15 @@ pub struct Tab {
     /// The picture to start at (one opened by itself, in its folder).
     pub at: Option<String>,
 }
+/// A tab that was closed, and its place among those of its kind.
+#[derive(Clone)]
+enum Closed {
+    /// `at` is the picture it showed.
+    Book { tab: Tab, place: usize },
+    Shelf { shelf: Shelf, place: usize },
+}
+/// How many closed tabs can come back.
+const CLOSED: usize = 50;
 /// Which books a shelf shows.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Place {
@@ -88,6 +97,8 @@ pub struct State {
     pub shelves: Signal<Vec<Shelf>>,
     /// The shelf shown, or the one that was before a book.
     pub shelf: Signal<u64>,
+    /// The tabs closed in this run, the latest last. None of its books is open.
+    closed: Signal<Vec<Closed>>,
     /// The books being deleted are asked about, or on their way.
     deleting: Signal<bool>,
     /// Whether the window fills the screen, once there is one.
@@ -253,6 +264,7 @@ impl State {
             active: signal(None),
             shelves: signal(vec![]),
             shelf: signal(0),
+            closed: signal_with(vec![], SignalEquals::Never),
             deleting: signal(false),
             window_full: signal_with(None, SignalEquals::Never),
             at_bars: signal(false),
@@ -511,7 +523,7 @@ impl State {
         }
     }
     pub fn remove_folder(self, folder: &Path) {
-        for shelf in self.shelves.get_untracked() {
+        for shelf in self.every_shelf() {
             if shelf.place.with_untracked(|p| matches!(p, Place::Folder(f) if f == folder)) {
                 shelf.place.set(Place::All)
             }
@@ -634,7 +646,7 @@ impl State {
             t.iter().filter(|t| books.iter().any(|b| same(&b.path, &t.path))).cloned().collect()
         });
         let active = self.active.get_untracked();
-        batch(|| open.iter().for_each(|t| self.close(t.id)));
+        batch(|| open.iter().for_each(|t| self.take_away(t.id)));
         let done = blocking(move || trash::recycle(plans)).await;
         let done = done.unwrap_or_else(|_| vec![Err(Failure::Other); books.len()]);
         let gone: HashSet<_> =
@@ -645,9 +657,10 @@ impl State {
             self.items.update(|i| {
                 *i = Rc::new(i.iter().filter(|i| !gone.contains(&i.path)).cloned().collect())
             });
-            for shelf in self.shelves.get_untracked() {
+            for shelf in self.every_shelf() {
                 shelf.forget(&gone, failed.is_empty() && from == Some(shelf.id))
             }
+            gone.iter().for_each(|path| self.forget_closed(path));
             // What is still there opens again.
             for tab in open.iter().filter(|t| failed.iter().any(|(b, _)| same(&b.path, &t.path))) {
                 self.open(&tab.path, active != Some(tab.id))
@@ -699,6 +712,17 @@ impl State {
         let id = self.shelf.get_untracked();
         self.shelves.with_untracked(|s| *s.iter().find(|s| s.id == id).unwrap_or(&s[0]))
     }
+    /// The shelves there are, and the closed ones that can come back.
+    fn every_shelf(self) -> Vec<Shelf> {
+        let mut all = self.shelves.get_untracked();
+        self.closed.with_untracked(|c| {
+            all.extend(c.iter().filter_map(|c| match c {
+                Closed::Shelf { shelf, .. } => Some(*shelf),
+                Closed::Book { .. } => None,
+            }))
+        });
+        all
+    }
     pub fn show_shelf(self, id: u64) {
         batch(|| {
             self.shelf.set(id);
@@ -728,7 +752,46 @@ impl State {
             if self.shelf.get_untracked() == id {
                 self.shelf.set(next.id)
             }
-            self.shelves.update(|s| s.retain(|s| s.id != id))
+            self.shelves.update(|s| s.retain(|s| s.id != id));
+            self.keep_closed(Closed::Shelf { shelf: shelves[i], place: i })
+        })
+    }
+
+    fn keep_closed(self, one: Closed) {
+        self.closed.update(|c| {
+            c.push(one);
+            let over = c.len().saturating_sub(CLOSED);
+            c.drain(..over);
+        })
+    }
+    /// A book that is open again, or gone, does not come back.
+    fn forget_closed(self, path: &Path) {
+        self.closed.update(|c| {
+            c.retain(|c| !matches!(c, Closed::Book { tab, .. } if same(&tab.path, path)))
+        })
+    }
+    /// Whether a closed tab can come back (reading subscribes).
+    pub fn can_reopen(self) -> bool {
+        self.closed.with(|c| !c.is_empty())
+    }
+    /// Brings back the tab closed last, where it was: a book at its page, a
+    /// shelf as it was left.
+    pub fn reopen_closed(self) {
+        let mut closed = self.closed.get_untracked();
+        let Some(last) = closed.pop() else { return };
+        batch(|| {
+            self.closed.set(closed);
+            match last {
+                Closed::Book { tab, place } => {
+                    let id = self.next_id();
+                    self.tabs.update(|t| t.insert(place.min(t.len()), Tab { id, ..tab }));
+                    self.active.set(Some(id))
+                }
+                Closed::Shelf { shelf, place } => {
+                    self.shelves.update(|s| s.insert(place.min(s.len()), shelf));
+                    self.show_shelf(shelf.id)
+                }
+            }
         })
     }
 
@@ -759,6 +822,7 @@ impl State {
                 let id = self.next_id();
                 let tab = Tab { id, path: path.into(), name: library::name(path), at };
                 self.tabs.update(|t| t.push(tab));
+                self.forget_closed(path);
                 id
             }
         };
@@ -821,6 +885,20 @@ impl State {
         })
     }
     pub fn close(self, id: u64) {
+        let tabs = self.tabs.get_untracked();
+        let Some(place) = tabs.iter().position(|t| t.id == id) else { return };
+        let mut tab = tabs[place].clone();
+        // One closed before it was read keeps where it was to start.
+        if let Some(at) = self.reader_of(id).and_then(|r| r.page_name()) {
+            tab.at = Some(at)
+        }
+        batch(|| {
+            self.take_away(id);
+            self.keep_closed(Closed::Book { tab, place })
+        })
+    }
+    /// Closes a book that is not to come back by itself.
+    fn take_away(self, id: u64) {
         let tabs = self.tabs.get_untracked();
         let Some(i) = tabs.iter().position(|t| t.id == id) else { return };
         batch(|| {

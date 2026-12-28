@@ -28,7 +28,7 @@ use std::path::{Path, PathBuf};
 use std::cell::Cell;
 use std::rc::Rc;
 use std::time::Duration;
-use ui::{Glyph, Tool, size};
+use ui::{Command, Glyph, Tool, size};
 
 #[native_module("image-viewer-nsh/native")]
 fn native(registry: &mut Registry) {
@@ -260,31 +260,44 @@ fn strip(s: State) -> View {
             }
         }))
     });
+    // What a tab's menu does, with the one that closes it where it can be.
+    let commands = move |close: Option<Rc<dyn Fn()>>| {
+        let close = close.map(|close| {
+            Command::new("タブを閉じる", move || close()).keys(move || s.key_name(Action::CloseTab))
+        });
+        let reopen = Command::new(Action::ReopenTab.name(), move || s.reopen_closed())
+            .keys(move || s.key_name(Action::ReopenTab))
+            .enabled(move || s.can_reopen());
+        close.into_iter().chain([reopen]).collect::<Vec<_>>()
+    };
     let shelf = move |h: Shelf| {
         let name = computed(move || h.name());
         dynamic(move || {
             let close = (!alone.get()).then(|| Rc::new(move || s.close_shelf(h.id)) as Rc<dyn Fn()>);
-            ui::strip_tab(
+            let tab = ui::strip_tab(
                 Glyph::Shelf,
                 name.get(),
                 move || h.showing(),
                 move || s.show_shelf(h.id),
-                close,
+                close.clone(),
                 move || s.key_names(Action::CloseTab),
                 move || if alone.get() { size::TAB_HOME } else { each_width.get() },
-            )
+            );
+            ui::with_menu(tab, commands(close))
         })
     };
     let book = move |t: Tab| {
-        ui::strip_tab(
+        let close: Rc<dyn Fn()> = Rc::new(move || s.close(t.id));
+        let tab = ui::strip_tab(
             Glyph::Book,
             t.name,
             move || s.active.get() == Some(t.id),
             move || s.active.set(Some(t.id)),
-            Some(Rc::new(move || s.close(t.id))),
+            Some(close.clone()),
             move || s.key_names(Action::CloseTab),
             move || each_width.get(),
-        )
+        );
+        ui::with_menu(tab, commands(Some(close)))
     };
     view()
         .absolute()
@@ -438,6 +451,7 @@ fn bind_keys(s: State, window: WindowRef) {
                 None => s.close_shelf(s.here().id),
             }),
         );
+        bind(Action::ReopenTab, once, Rc::new(move || s.reopen_closed()));
         bind(Action::NextTab, held, Rc::new(move || s.cycle(1)));
         bind(Action::PreviousTab, held, Rc::new(move || s.cycle(-1)));
     });

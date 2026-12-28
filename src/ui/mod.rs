@@ -622,6 +622,7 @@ pub struct Command {
     pub keys: Rc<dyn Fn() -> SharedString>,
     /// Apart from the commands before it.
     pub apart: bool,
+    pub enabled: Rc<dyn Fn() -> bool>,
     pub run: Rc<dyn Fn()>,
 }
 impl Command {
@@ -634,11 +635,15 @@ impl Command {
             label: Rc::new(label),
             keys: Rc::new(SharedString::default),
             apart: false,
+            enabled: Rc::new(|| true),
             run: Rc::new(run),
         }
     }
     pub fn keys(self, keys: impl Fn() -> SharedString + 'static) -> Self {
         Self { keys: Rc::new(keys), ..self }
+    }
+    pub fn enabled(self, enabled: impl Fn() -> bool + 'static) -> Self {
+        Self { enabled: Rc::new(enabled), ..self }
     }
     pub fn apart(self) -> Self {
         Self { apart: true, ..self }
@@ -653,10 +658,12 @@ pub fn with_menu(trigger: impl IntoElement, commands: Vec<Command>) -> ContextMe
         if c.apart {
             menu = menu.child(menu_separator().h(px(1.)).my_1().bg(|| theme().border));
         }
-        let (run, label, keys) = (c.run, c.label, c.keys);
+        let (run, label, keys, enabled) = (c.run, c.label, c.keys, c.enabled);
         let (named, held) = (label.clone(), keys.clone());
         menu = menu.child(
             menu_item()
+                .disabled(move || !enabled())
+                .disabled_style(|s| s.opacity(0.5))
                 .on_select(move || run())
                 .accessibility_label(move || with_keys(named(), held()))
                 .h(px(CONTROL))

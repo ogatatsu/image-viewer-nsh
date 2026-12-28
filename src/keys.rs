@@ -47,6 +47,7 @@ actions! {
     NewShelf "new-shelf" Everywhere "新しい本棚タブを開く" ["ctrl+t"];
     OpenFile "open-file" Everywhere "ファイルを開く" ["ctrl+o"];
     CloseTab "close-tab" Everywhere "タブを閉じる" ["ctrl+w"];
+    ReopenTab "reopen-tab" Everywhere "閉じたタブを開き直す" ["ctrl+shift+t"];
     NextTab "next-tab" Everywhere "次のタブ" ["ctrl+tab"];
     PreviousTab "previous-tab" Everywhere "前のタブ" ["ctrl+shift+tab"];
     Shortcuts "shortcuts" Everywhere "ショートカットの設定を開く" ["ctrl+,"];

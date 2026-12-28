@@ -200,6 +200,11 @@ impl Reader {
         }
         page.is_some()
     }
+    /// The name of the page it shows, once the names are known.
+    pub fn page_name(self) -> Option<String> {
+        let page = self.page.get_untracked();
+        self.names.with_untracked(|n| n.get(page).cloned())
+    }
     pub fn flip_direction(self) {
         self.set_rtl(!self.rtl.get_untracked())
     }

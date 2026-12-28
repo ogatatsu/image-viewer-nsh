@@ -164,6 +164,95 @@ fn shelves_open_in_tabs_of_their_own() -> Test {
     app.wait_for("label:タブを閉じる >> nth=1")
 }
 #[test]
+fn closed_tabs_come_back_as_they_were() -> Test {
+    let library = library();
+    let mut app = shelf(&library)?;
+    let gone = Duration::from_secs(5);
+    // With none closed the key does nothing.
+    app.press_key("ctrl+shift+t")?;
+    open(&mut app, "label:本 2")?;
+    app.wait_for("1 / 9")?;
+    app.press_key("left")?;
+    app.wait_for("2-3 / 9")?;
+    app.press("本棚")?;
+    open(&mut app, "label:本 10")?;
+    app.wait_for("1 / 4")?;
+    // The first book, and then the other: the latest comes first.
+    app.press_key("ctrl+shift+tab")?;
+    app.wait_for("2-3 / 9")?;
+    app.press_key("ctrl+w")?;
+    app.wait_for("1 / 4")?;
+    app.press_key("ctrl+w")?;
+    app.wait_for_gone("1 / 4", gone)?;
+    app.press_key("ctrl+shift+t")?;
+    app.wait_for("1 / 4")?;
+    app.press_key("ctrl+shift+t")?;
+    app.wait_for("2-3 / 9")?;
+    // It is before the other again.
+    app.press_key("ctrl+tab")?;
+    app.wait_for("1 / 4")?;
+    // Closed and opened from the shelf, it is not there to come back too.
+    app.press_key("ctrl+w")?;
+    app.wait_for("2-3 / 9")?;
+    app.press("本棚")?;
+    open(&mut app, "label:本 10")?;
+    app.wait_for("1 / 4")?;
+    app.press_key("ctrl+shift+t")?;
+    app.wait(Duration::from_millis(200))?;
+    app.wait_for("label:タブを閉じる >> nth=1")?;
+    assert!(!app.screen().matches("label:タブを閉じる >> nth=2")?);
+    Ok(())
+}
+#[test]
+fn a_closed_shelf_comes_back_with_its_search() -> Test {
+    let library = library();
+    let mut app = shelf(&library)?;
+    let gone = Duration::from_secs(5);
+    app.press_key("ctrl+t")?;
+    app.wait_for("label:タブを閉じる >> nth=1")?;
+    app.type_text("label:タイトルで検索", "10")?;
+    app.wait_for_gone("label:本 2", gone)?;
+    app.press_key("ctrl+w")?;
+    app.wait_for("label:本 2")?;
+    // From the menu of the one shelf left.
+    app.right_click("label:本棚")?;
+    app.press("閉じたタブを開き直す")?;
+    app.wait_for("label:タブを閉じる >> nth=1")?;
+    app.wait_for_gone("label:本 2", gone)?;
+    app.wait_for("label:本 10")?;
+    // It works as before.
+    app.press("label:入力を消す")?;
+    app.wait_for("label:本 2")
+}
+#[test]
+fn the_tab_of_a_deleted_book_does_not_come_back() -> Test {
+    bin();
+    let library = tempfile::tempdir().unwrap();
+    for (name, pages) in [("子", 2), ("丑", 3)] {
+        zip(&library.path().join(format!("{pages}{name}.zip")), &vec![(70, 100); pages]);
+    }
+    let mut app = shelf_of(library.path(), "label:2子")?;
+    app.answer_dialogs_myself();
+    // One closed before it is deleted, and one open meanwhile.
+    open(&mut app, "label:2子")?;
+    app.wait_for("1 / 2")?;
+    app.press_key("ctrl+w")?;
+    app.wait_for("label:3丑")?;
+    app.right_click("label:2子")?;
+    app.press("削除…")?;
+    answer(&mut app, "「2子」を削除しますか？", "ごみ箱へ移す")?;
+    app.wait_for_gone("label:2子", Duration::from_secs(5))?;
+    open(&mut app, "label:3丑")?;
+    app.wait_for("1 / 3")?;
+    app.press_key("delete")?;
+    answer(&mut app, "「3丑」を削除しますか？", "ごみ箱へ移す")?;
+    app.wait_for_gone("1 / 3", Duration::from_secs(5))?;
+    app.press_key("ctrl+shift+t")?;
+    app.wait(Duration::from_millis(300))?;
+    assert!(!app.screen().matches("label:タブを閉じる")?);
+    Ok(())
+}
+#[test]
 fn the_shelf_filters_and_says_when_nothing_matches() -> Test {
     let library = library();
     let mut app = shelf(&library)?;

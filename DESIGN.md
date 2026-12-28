@@ -30,6 +30,9 @@ choice, and is as it was left when it shows again.
   by the wheel too, and fade out over 24 points where there are more. The
   buttons and 40 points to drag by always keep their room, and the tab shown
   is always in view.
+- A closed tab comes back where it was, the latest first: a book at its page, a
+  shelf as it was left. Books deleted do not. A tab's menu has this beside the
+  key; it is dimmed while there is none. The tab is there at once, as a new one.
 - A long title is cut around its volume (`ui::title`), which always shows.
 - Icon-only buttons have a name, and a tip with their shortcut. A menu shows
   the first key of a command at its end.
@@ -39,7 +42,7 @@ choice, and is as it was left when it shows again.
 
 Registered folders on the left, their books as covers on the right. Folders
 are searched to any depth; a book is an archive or a folder that holds
-pictures. A cover shows its title on two lines. How far a book was read is not kept. A
+pictures. A cover shows its title on two lines. How far a book was read is not kept, but for a closed tab brought back in the same run. A
 click moves the focus there, a double click or Enter opens the book in a tab,
 the middle button opens it behind, and Ctrl chooses it. The focus stays with its book when others come or the order changes by itself. Shift and Ctrl with the keys choose as in Explorer,
 except that moving by itself never lets go of what is chosen. Covers have no
