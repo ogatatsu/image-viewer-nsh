@@ -192,7 +192,7 @@ fn content(s: State) -> impl IntoElement {
             // The covers get back the focus the dialog had.
             cleanup(move || {
                 if s.active.get_untracked().is_none() {
-                    s.here().to_covers.update(|n| *n += 1)
+                    s.here().back.update(|n| *n += 1)
                 }
             });
             shortcuts::dialog(s)

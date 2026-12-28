@@ -1243,3 +1243,99 @@ fn reading_the_folders_again_keeps_the_focus_on_its_button() -> Test {
     app.press_key("enter")?;
     app.wait_for_gone("ページ数", Duration::from_secs(5))
 }
+#[test]
+fn a_shelf_is_where_it_was_scrolled_to_when_its_tab_comes_back() -> Test {
+    let library = tempfile::tempdir().unwrap();
+    for i in 1..=60 {
+        zip(&library.path().join(format!("第{i:02}巻.zip")), &[(70, 100)]);
+    }
+    let mut app = shelf_of(library.path(), "label:第01巻")?;
+    let still = |app: &mut Headless| app.wait(Duration::from_millis(400));
+    let top = |app: &Headless, i: usize| -> Option<f32> {
+        let cover = app.screen().layout(&format!("id:shelf >> label:第{i:02}巻")).ok()??;
+        (!cover.clipped).then(|| cover.bounds.origin.y.0)
+    };
+    // A book beside it, and the focus back on the first.
+    app.right_click("label:第02巻")?;
+    app.press("text:別のタブで開いておく")?;
+    app.press("label:第01巻")?;
+    still(&mut app)?;
+    let first = top(&app, 1).unwrap();
+    app.scroll("id:shelf", Points(900.))?;
+    still(&mut app)?;
+    let seen: Vec<_> = (1..=60).map(|i| top(&app, i)).collect();
+    assert_eq!(seen[0], None);
+    let some = seen.iter().position(|t| t.is_some()).expect("covers show") + 1;
+    // By the keys and by a press.
+    app.press_key("ctrl+tab")?;
+    app.wait_for("1 / 1")?;
+    still(&mut app)?;
+    app.press_key("ctrl+shift+tab")?;
+    still(&mut app)?;
+    assert_eq!((1..=60).map(|i| top(&app, i)).collect::<Vec<_>>(), seen);
+    app.press_key("ctrl+tab")?;
+    still(&mut app)?;
+    app.press("本棚")?;
+    still(&mut app)?;
+    assert_eq!((1..=60).map(|i| top(&app, i)).collect::<Vec<_>>(), seen);
+    // The first arrow goes to the book in focus.
+    app.press_key("right")?;
+    still(&mut app)?;
+    assert_eq!(top(&app, 1), Some(first));
+    // One in view has the keys at once.
+    app.scroll("id:shelf", Points(900.))?;
+    app.press(&format!("label:第{some:02}巻"))?;
+    app.press_key("ctrl+tab")?;
+    still(&mut app)?;
+    app.press_key("ctrl+shift+tab")?;
+    still(&mut app)?;
+    assert_eq!(top(&app, some), seen[some - 1]);
+    app.press_key("enter")?;
+    still(&mut app)?;
+    app.wait_for(&format!("第{some:02}巻"))?;
+    app.wait_for("1 / 1")
+}
+#[test]
+fn a_shelf_stays_where_it_was_scrolled_to_under_the_shortcuts() -> Test {
+    let library = tempfile::tempdir().unwrap();
+    for i in 1..=60 {
+        zip(&library.path().join(format!("第{i:02}巻.zip")), &[(70, 100)]);
+    }
+    let mut app = shelf_of(library.path(), "label:第01巻")?;
+    let still = |app: &mut Headless| app.wait(Duration::from_millis(400));
+    let tops = |app: &Headless| -> Vec<Option<f32>> {
+        let top = |i| {
+            let cover = app.screen().layout(&format!("id:shelf >> label:第{i:02}巻")).ok()??;
+            (!cover.clipped).then(|| cover.bounds.origin.y.0)
+        };
+        (1..=60).map(top).collect()
+    };
+    let dialog = |app: &mut Headless| -> Test {
+        app.press("label:ショートカットの設定…")?;
+        app.wait_for("閉じる")?;
+        still(app)?;
+        app.press_key("escape")?;
+        app.wait_for_gone("閉じる", Duration::from_secs(5))?;
+        still(app)
+    };
+    app.press("label:第01巻")?;
+    still(&mut app)?;
+    let first = tops(&app);
+    app.scroll("id:shelf", Points(900.))?;
+    still(&mut app)?;
+    let seen = tops(&app);
+    assert_eq!(seen[0], None);
+    dialog(&mut app)?;
+    assert_eq!(tops(&app), seen);
+    // The first arrow goes to the book in focus.
+    app.press_key("right")?;
+    still(&mut app)?;
+    assert_eq!(tops(&app), first);
+    // In view it has the keys at once.
+    dialog(&mut app)?;
+    app.press_key("right")?;
+    app.press_key("enter")?;
+    app.wait_for("1 / 1")?;
+    assert!(app.screen().matches("第02巻")?);
+    Ok(())
+}

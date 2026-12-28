@@ -20,8 +20,11 @@ pub struct Shelf {
     pub search: ElementRef,
     /// The book the keys act on.
     pub focused: Signal<Option<Item>>,
-    /// Counts the times the covers are to take the keyboard focus.
+    /// Counts the times the covers are to take the keyboard focus, scrolled
+    /// to the book in focus.
     pub to_covers: Signal<u64>,
+    /// The same where they are, without a scroll.
+    pub back: Signal<u64>,
     /// Whether there is room for the details beside the covers.
     pub roomy: Signal<bool>,
     /// Presses choose books.
@@ -52,6 +55,7 @@ impl Shelf {
             search: element_ref(),
             focused: signal(None),
             to_covers: signal(0),
+            back: signal(0),
             roomy: signal(false),
             choosing: signal(false),
             chosen: signal_with(HashSet::new(), SignalEquals::Never),

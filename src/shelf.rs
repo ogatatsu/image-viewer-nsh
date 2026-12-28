@@ -336,10 +336,29 @@ fn books(h: Shelf) -> View {
             }))
         }
     });
-    // The keys work as soon as the shelf shows, and from the search.
+    // The focus without a scroll: only where the book is in view. Elsewhere
+    // the first arrow goes to it.
+    let settle = move || {
+        let at = current.get_untracked().min(many.get_untracked().saturating_sub(1));
+        let (from, to) = visible.get_untracked();
+        if (from..=to).contains(&at) {
+            keeps.set(true);
+            focus_to.set(Some(at))
+        }
+    };
+    // The keys work as soon as the shelf shows. It is where it was scrolled to
+    // when another tab took its place, or a dialog came over it.
     effect(move || {
-        h.to_covers.get();
+        h.back.get();
         if h.showing() {
+            untracked(settle)
+        }
+    });
+    // And from the search.
+    let asked = Cell::new(h.to_covers.get_untracked());
+    effect(move || {
+        let n = h.to_covers.get();
+        if asked.replace(n) != n && untracked(|| h.showing()) {
             untracked(enter)
         }
     });
@@ -352,11 +371,8 @@ fn books(h: Shelf) -> View {
             return;
         }
         untracked(|| {
-            let at = current.get().min(shown.with(|b| b.len()).saturating_sub(1));
-            let (from, to) = visible.get();
-            if h.showing() && !within.get() && (from..=to).contains(&at) {
-                keeps.set(true);
-                focus_to.set(Some(at))
+            if h.showing() && !within.get() {
+                settle()
             }
         })
     });
