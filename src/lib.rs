@@ -81,14 +81,15 @@ pub fn App() -> impl IntoElement {
             a
         })
         // The end of the app would cut a copy short: it asks first. A deletion
-        // it lets end.
+        // it lets end. So it asks if something could not be saved.
         .attributes(move || {
             let mut a = WindowAttributes::default();
-            a.close_on_press = Some(!at_work.get());
+            a.close_on_press = Some(!at_work.get() && !s.unsaved.get());
             a
         })
         .on_close_press(move |_| {
-            if at_work.get_untracked() && !asked.get_untracked() {
+            let waits = at_work.get_untracked() || s.unsaved.get_untracked();
+            if waits && !asked.get_untracked() {
                 asked.set(true);
                 spawn(async move {
                     let goes = if moving.get_untracked() {
@@ -97,8 +98,11 @@ pub fn App() -> impl IntoElement {
                         s.delete_to_close().await
                     };
                     if goes {
-                        s.save_now(true);
-                        open.set(false)
+                        if s.save_now() || loses().await {
+                            open.set(false)
+                        } else {
+                            s.closing.set(false)
+                        }
                     }
                     asked.set(false)
                 });
@@ -106,7 +110,7 @@ pub fn App() -> impl IntoElement {
         })
         .open(open)
         .on_open_change(move |_| {
-            s.save_now(true);
+            s.save_now();
             open.set(false)
         })
         .content(move || content(s))
@@ -128,6 +132,19 @@ async fn stops(s: State) -> bool {
     }
     s.stop_to_close().await;
     true
+}
+
+/// Asks whether to close though something could not be saved.
+async fn loses() -> bool {
+    let answer = nsh_base::alert_dialog()
+        .title("保存せずに閉じますか？")
+        .description("変更や履歴の一部を保存できていません。このまま閉じると失われます。空き容量や、ほかのアプリがファイルを使っていないかを確かめてください。")
+        .cancel("stay", "開いたままにする")
+        .destructive("lose", "保存せずに閉じる")
+        .close_on_escape(true)
+        .show()
+        .await;
+    answer.is_ok_and(|a| a.action.as_deref() == Some("lose"))
 }
 
 /// Into full screen, or back to how the window was: maximized if it was.

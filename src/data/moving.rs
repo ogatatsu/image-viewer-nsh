@@ -29,6 +29,10 @@ pub enum Failure {
     Gone,
     /// Its files changed on the way.
     Changed,
+    /// To be taken back, but not what was moved there any more.
+    Replaced,
+    /// A folder that may be a registered one: which are is not known.
+    Unknown,
     Full,
     /// The drive it goes to did not take what was written.
     Unwritten,
@@ -47,6 +51,8 @@ impl Failure {
             Self::Away => "ドライブかフォルダに接続できません。",
             Self::Gone => "元の場所にファイルがありません。",
             Self::Changed => "移動の途中でファイルの中身が変わりました。",
+            Self::Replaced => "移動したあとに、ファイルが別のものに置き換わったか、中身が変わりました。",
+            Self::Unknown => "設定を読み込めなかったため、登録したフォルダかどうかを確かめられません。アプリを開き直してから、もう一度お試しください。",
             Self::Full => "移動先の空き容量が足りません。",
             Self::Unwritten => "移動先のドライブに正しく書き込めませんでした。",
             Self::Stuck => "元のファイルの名前を戻せなかったため、移動先のコピーを残しました。元の場所にある、名前が「.viewer-part」で終わるファイルは、移動先の本を確かめるまで消さないでください。",
@@ -80,10 +86,18 @@ impl Job {
 /// The end of the names of what is not in its place yet, or not any more.
 /// The shelf passes over them.
 pub const PART: &str = ".viewer-part";
+/// Such a name for `path` that nothing has: what is there under one may be
+/// all that is left of a book.
 fn part(path: &Path) -> PathBuf {
-    let mut name = path.as_os_str().to_owned();
-    name.push(PART);
-    name.into()
+    let named = |n: usize| {
+        let mut name = path.as_os_str().to_owned();
+        if n > 1 {
+            name.push(format!(".{n}"))
+        }
+        name.push(PART);
+        PathBuf::from(name)
+    };
+    (1..).map(named).find(|p| p.symlink_metadata().is_err()).expect("a free name")
 }
 /// Every book goes as a copy, with a rest after each file: for tests, which
 /// have no second drive.
@@ -95,6 +109,44 @@ pub static AS_COPY: OnceLock<Duration> = OnceLock::new();
 struct Piece {
     from: PathBuf,
     to: PathBuf,
+    /// The name of its copy until that is whole.
+    copy: PathBuf,
+    /// Its own name once the copy is in its place.
+    aside: PathBuf,
+    /// What the copy is, once made.
+    made: Option<Contents>,
+}
+impl Piece {
+    fn new(from: PathBuf, to: PathBuf) -> Self {
+        Self { copy: part(&to), aside: part(&from), from, to, made: None }
+    }
+    /// Whether the copy is in its place as it was made. Not if that cannot be
+    /// told.
+    fn is_placed(&self) -> bool {
+        self.made.is_some() && contents(&self.to).ok() == self.made
+    }
+    /// Whether what was put aside is what the copy was made from. The times
+    /// are not compared: drives keep them more or less exactly.
+    fn is_copied(&self) -> bool {
+        let plain = |c: &Contents| c.iter().map(|(name, len, _)| (name.clone(), *len)).collect::<Vec<_>>();
+        self.made.is_some() && contents(&self.aside).ok().as_ref().map(plain) == self.made.as_ref().map(plain)
+    }
+}
+/// The files of a folder, or a file by itself without its name: their lengths
+/// and when they were changed.
+type Contents = Vec<(std::ffi::OsString, u64, Option<std::time::SystemTime>)>;
+fn contents(path: &Path) -> std::io::Result<Contents> {
+    let about = |name, path: &Path| {
+        let meta = std::fs::metadata(path)?;
+        Ok((name, meta.len(), meta.modified().ok()))
+    };
+    if !std::fs::metadata(path)?.is_dir() {
+        return Ok(vec![about(Default::default(), path)?]);
+    }
+    let files = std::fs::read_dir(path)?.map(|e| e.and_then(|e| about(e.file_name(), &e.path())));
+    let mut files = files.collect::<std::io::Result<Contents>>()?;
+    files.sort();
+    Ok(files)
 }
 /// A book that can go: all that takes long is done.
 #[derive(Debug)]
@@ -103,13 +155,23 @@ pub struct Ready {
     plan: Plan,
     registered: Vec<PathBuf>,
     pieces: Vec<Piece>,
-    /// Copies of the pieces are there, under the name of a [`part`].
+    /// Copies of the pieces are there, each under its name for that.
     copied: bool,
 }
 
 /// Looks whether `book` can go into the folder `to`, and copies it there
 /// when that is on another drive. Blocks.
 pub fn prepare(book: &Path, to: &Path, registered: &[PathBuf], job: &Job) -> Done<Ready> {
+    prepare_known(book, to, registered, None, job)
+}
+/// The same for a book that is only to go if it still is what it `was`.
+pub fn prepare_known(
+    book: &Path,
+    to: &Path,
+    registered: &[PathBuf],
+    was: Option<&Plan>,
+    job: &Job,
+) -> Done<Ready> {
     if job.stopped() {
         return Err(Failure::Stopped);
     }
@@ -126,17 +188,20 @@ pub fn prepare(book: &Path, to: &Path, registered: &[PathBuf], job: &Job) -> Don
         return Err(Failure::Registered);
     }
     let plan = trash::plan(book, registered);
-    if plan.files.is_empty() {
+    if plan.files.is_empty() || plan.unsure {
         return Err(Failure::Other);
     }
     if plan.keeps_folder {
         return Err(Failure::Mixed);
     }
+    if was.is_some_and(|was| *was != plan) {
+        return Err(Failure::Replaced);
+    }
     let whole = [book.to_owned()];
     let from: &[PathBuf] = if plan.is_folder { &whole } else { &plan.files };
     let pieces: Vec<Piece> = from
         .iter()
-        .filter_map(|f| Some(Piece { from: f.clone(), to: to.join(f.file_name()?) }))
+        .filter_map(|f| Some(Piece::new(f.clone(), to.join(f.file_name()?))))
         .collect();
     if pieces.iter().any(|p| p.to.symlink_metadata().is_ok()) {
         return Err(Failure::Taken);
@@ -167,20 +232,28 @@ impl Ready {
     }
     /// Whether the book is still the one that was looked at.
     fn check(&self) -> Done<()> {
-        let same = trash::plan(&self.book, &self.registered) == self.plan;
-        if same { Ok(()) } else { Err(Failure::Changed) }
+        let now = trash::plan(&self.book, &self.registered);
+        match now == self.plan {
+            true => Ok(()),
+            false if now.unsure => Err(Failure::Other),
+            false => Err(Failure::Changed),
+        }
     }
     fn rename(&self) -> Result<(), Error> {
         self.check()?;
         all_or_none(&self.pieces, |p| rename(&p.from, &p.to), |p| rename(&p.to, &p.from))
     }
     fn copy(&mut self, job: &Job) -> Done<()> {
-        for piece in &self.pieces {
-            let to = part(&piece.to);
-            // Left there by a run that was cut short.
-            clear(&to);
-            let done = if self.plan.is_folder { copy_folder(&piece.from, &to, job) } else { copy(&piece.from, &to, job) };
-            if let Err(e) = done.and_then(|()| if job.stopped() { Err(Failure::Stopped) } else { Ok(()) }) {
+        let copy = if self.plan.is_folder { copy_folder } else { copy };
+        for piece in &mut self.pieces {
+            let done = copy(&piece.from, &piece.copy, job).and_then(|()| {
+                piece.made = Some(contents(&piece.copy).map_err(|_| {
+                    clear(&piece.copy);
+                    Failure::Unwritten
+                })?);
+                if job.stopped() { Err(Failure::Stopped) } else { Ok(()) }
+            });
+            if let Err(e) = done {
                 self.clear_parts();
                 return Err(e);
             }
@@ -188,14 +261,15 @@ impl Ready {
         self.copied = true;
         Ok(())
     }
+    /// Deletes the copies that were made, and nothing else.
     fn clear_parts(&self) {
-        self.pieces.iter().for_each(|p| clear(&part(&p.to)))
+        self.pieces.iter().filter(|p| p.made.is_some()).for_each(|p| clear(&p.copy))
     }
     /// The copies take the place of the book. Cut short at any point, there
     /// is one whole book at least.
     fn replace(&self) -> Done<()> {
         let placed = self.check().map_err(Error::from).and_then(|()| {
-            all_or_none(&self.pieces, |p| rename(&part(&p.to), &p.to), |p| rename(&p.to, &part(&p.to)))
+            all_or_none(&self.pieces, |p| rename(&p.copy, &p.to), |p| rename(&p.to, &p.copy))
         });
         if let Err(e) = placed {
             self.clear_parts();
@@ -205,27 +279,19 @@ impl Ready {
         // one in use, which then stays whole.
         let aside = insist(|| {
             self.check()?;
-            all_or_none(
-                &self.pieces,
-                |p| {
-                    clear(&part(&p.from));
-                    rename(&p.from, &part(&p.from))
-                },
-                |p| rename(&part(&p.from), &p.from),
-            )
+            all_or_none(&self.pieces, |p| rename(&p.from, &p.aside), |p| rename(&p.aside, &p.from))
         })
         .map_err(Failure::from)
         .and_then(|()| {
-            // Something may have come into the folder at the last moment.
-            if self.pieces.iter().all(|p| names(&part(&p.from)) == names(&p.to)) {
-                return Ok(());
-            }
-            Err(Failure::Changed)
+            // Something may have come into the folder at the last moment, or
+            // the copy be gone, with its drive or by itself.
+            let whole = self.pieces.iter().all(|p| p.is_copied() && p.is_placed());
+            if whole { Ok(()) } else { Err(Failure::Changed) }
         });
         if let Err(e) = aside {
             return Err(self.take_back(e));
         }
-        self.pieces.iter().for_each(|p| clear(&part(&p.from)));
+        self.pieces.iter().for_each(|p| clear(&p.aside));
         Ok(())
     }
     /// The book stays where it was, for `why`. The copies only go once all of
@@ -233,9 +299,8 @@ impl Ready {
     fn take_back(&self, why: Failure) -> Failure {
         let there = |p: &Path| p.symlink_metadata().is_ok();
         let back = |p: &Piece| {
-            let aside = part(&p.from);
             // Not seen under either name it may be on a drive that is away.
-            if there(&p.from) && !there(&aside) { Ok(()) } else { rename(&aside, &p.from) }
+            if there(&p.from) && !there(&p.aside) { Ok(()) } else { rename(&p.aside, &p.from) }
         };
         // Each is tried, whatever became of the others.
         let stuck = self.pieces.iter().filter(|p| insist(|| back(p)).is_err()).count();
@@ -243,7 +308,8 @@ impl Ready {
             log::warn!("{stuck} of {} not put back", self.book.display());
             return Failure::Stuck;
         }
-        self.pieces.iter().for_each(|p| clear(&p.to));
+        // What others put there, or changed, is not a copy to delete.
+        self.pieces.iter().filter(|p| p.is_placed()).for_each(|p| clear(&p.to));
         why
     }
 }
@@ -386,7 +452,8 @@ unsafe extern "system" fn progress(
     job.bytes.store(before + copied as u64, Ordering::Relaxed);
     if job.stopped() { PROGRESS_CANCEL } else { PROGRESS_CONTINUE }
 }
-/// Copies a file with its times. Called off, nothing of it is left.
+/// Copies a file with its times, to a name nothing has. If it fails or is
+/// called off, nothing of it is left.
 fn copy(from: &Path, to: &Path, job: &Job) -> Done<()> {
     if job.stopped() {
         return Err(Failure::Stopped);
@@ -410,17 +477,23 @@ fn copy(from: &Path, to: &Path, job: &Job) -> Done<()> {
     })?;
     // On the disk before what it was made from goes. One that is read-only
     // cannot be asked for that.
-    if let Ok(file) = std::fs::OpenOptions::new().write(true).open(to) {
-        synced(file.sync_all()).map_err(|e| {
-            log::warn!("writing {}: {e}", to.display());
-            Failure::Unwritten
-        })?
+    if let Ok(file) = std::fs::OpenOptions::new().write(true).open(to)
+        && let Err(e) = synced(file.sync_all())
+    {
+        log::warn!("writing {}: {e}", to.display());
+        drop(file);
+        clear(to);
+        return Err(Failure::Unwritten);
     }
     if let Some(rest) = AS_COPY.get() {
         std::thread::sleep(*rest)
     }
     let len = |p: &Path| std::fs::metadata(p).map(|m| m.len()).ok();
-    if len(from) == len(to) { Ok(()) } else { Err(Failure::Changed) }
+    if len(from) == len(to) {
+        return Ok(());
+    }
+    clear(to);
+    Err(Failure::Changed)
 }
 /// Whether a file is on its disk, as far as the drive can tell: some shares do
 /// not know the question, which says nothing of the file.
@@ -428,17 +501,21 @@ fn synced(answer: std::io::Result<()>) -> std::io::Result<()> {
     let unknown = [ERROR_INVALID_FUNCTION, ERROR_NOT_SUPPORTED].map(|e| Some(e.0 as i32));
     answer.or_else(|e| if unknown.contains(&e.raw_os_error()) { Ok(()) } else { Err(e) })
 }
-/// Copies a folder that holds files alone, as the plan of its book says.
+/// The same for a folder that holds files alone, as the plan of its book says.
 fn copy_folder(from: &Path, to: &Path, job: &Job) -> Done<()> {
     let other = |e: std::io::Error| {
         log::info!("copying {}: {e}", from.display());
         Failure::Other
     };
     std::fs::create_dir(to).map_err(other)?;
-    for entry in std::fs::read_dir(from).map_err(other)? {
-        let entry = entry.map_err(other)?;
-        copy(&entry.path(), &to.join(entry.file_name()), job)?
-    }
+    let files = || -> Done<()> {
+        for entry in std::fs::read_dir(from).map_err(other)? {
+            let entry = entry.map_err(other)?;
+            copy(&entry.path(), &to.join(entry.file_name()), job)?
+        }
+        Ok(())
+    };
+    files().inspect_err(|_| clear(to))?;
     // The shelf's order by date goes by the folder's own.
     if let Ok(time) = std::fs::metadata(from).and_then(|m| m.modified()) {
         let folder = std::fs::OpenOptions::new()
@@ -448,13 +525,6 @@ fn copy_folder(from: &Path, to: &Path, job: &Job) -> Done<()> {
         let _ = folder.and_then(|f| f.set_times(std::fs::FileTimes::new().set_modified(time)));
     }
     Ok(())
-}
-/// What is in a folder; nothing for a file.
-fn names(path: &Path) -> Vec<std::ffi::OsString> {
-    let entries = std::fs::read_dir(path).into_iter().flatten().flatten();
-    let mut names: Vec<_> = entries.map(|e| e.file_name()).collect();
-    names.sort();
-    names
 }
 /// Deletes a copy, or what a copy was made of.
 fn clear(path: &Path) {
@@ -516,7 +586,10 @@ mod tests {
         ready.finish(&job)
     }
     fn listed(at: &Path) -> Vec<String> {
-        names(at).into_iter().map(|n| n.to_string_lossy().into_owned()).collect()
+        let entries = std::fs::read_dir(at).unwrap().map(|e| e.unwrap().file_name());
+        let mut names: Vec<_> = entries.map(|n| n.to_string_lossy().into_owned()).collect();
+        names.sort();
+        names
     }
 
     #[test]
@@ -642,19 +715,87 @@ mod tests {
             assert!(go(&book, &p.to, copy).is_ok());
         }
     }
+    /// As it is once the copy is in its place and the book out of the way.
+    fn swapped(p: &Places, book: &Path) -> Ready {
+        let job = Job::default();
+        let mut ready = prepare(book, &p.to, &[], &job).unwrap();
+        ready.copy(&job).unwrap();
+        let piece = &ready.pieces[0];
+        assert!(rename(&piece.copy, &piece.to).is_ok() && rename(&piece.from, &piece.aside).is_ok());
+        assert!(piece.is_placed() && piece.is_copied());
+        ready
+    }
+    #[test]
+    fn what_an_earlier_move_left_stays() {
+        for folders in [false, true] {
+            let p = places();
+            let book = p.from.join("本");
+            let left = [p.from.join("本.viewer-part"), p.to.join("本.viewer-part")];
+            if folders {
+                folder(&book, &["1.jpg"]);
+                left.iter().for_each(|l| folder(l, &["旧.jpg"]))
+            } else {
+                std::fs::write(&book, "new").unwrap();
+                left.iter().for_each(|l| std::fs::write(l, "old").unwrap())
+            }
+            assert!(go(&book, &p.to, true).is_ok());
+            assert_eq!(listed(&p.from), ["本.viewer-part"]);
+            assert_eq!(listed(&p.to), ["本", "本.viewer-part"]);
+            // Nor does it go with a move that is called off.
+            let job = Job::default();
+            let mut ready = prepare(&p.to.join("本"), &p.from, &[], &job).unwrap();
+            job.stop();
+            assert_eq!(ready.copy(&job), Err(Failure::Stopped));
+            assert_eq!(listed(&p.from), ["本.viewer-part"]);
+            for l in left {
+                assert!(if folders { l.join("旧.jpg").exists() } else { std::fs::read(l).unwrap() == b"old" })
+            }
+        }
+    }
+    #[test]
+    fn a_book_whose_copy_is_gone_or_another_is_not_deleted() {
+        for folders in [false, true] {
+            let p = places();
+            let book = p.from.join("本");
+            if folders { folder(&book, &["1.jpg"]) } else { std::fs::write(&book, "zip").unwrap() }
+            let ready = swapped(&p, &book);
+            let to = ready.pieces[0].to.clone();
+            let file = if folders { to.join("1.jpg") } else { to.clone() };
+            // Others put something else there: it is not theirs to lose.
+            std::fs::write(&file, "another").unwrap();
+            assert!(!ready.pieces[0].is_placed());
+            assert_eq!(ready.take_back(Failure::Changed), Failure::Changed);
+            assert_eq!(std::fs::read_to_string(&file).unwrap(), "another");
+            assert_eq!(listed(&p.from), ["本"]);
+            clear(&to);
+            assert!(!ready.pieces[0].is_placed());
+        }
+    }
+    #[test]
+    fn a_book_goes_back_only_if_it_is_the_one_that_came() {
+        for copy in [false, true] {
+            let p = places();
+            let book = p.from.join("本.zip");
+            std::fs::write(&book, "zip").unwrap();
+            let there = go(&book, &p.to, copy).unwrap();
+            let was = trash::plan(&there, &[]);
+            let back = || prepare_known(&there, &p.from, &[], Some(&was), &Job::default());
+            assert!(back().is_ok());
+            std::fs::remove_file(&there).unwrap();
+            std::fs::write(&there, "another").unwrap();
+            assert_eq!(back().err(), Some(Failure::Replaced));
+        }
+    }
     #[test]
     fn a_copy_stays_until_the_book_has_its_name_again() {
         let p = places();
         let book = p.from.join("本.zip");
         std::fs::write(&book, "zip").unwrap();
-        let ready = prepare(&book, &p.to, &[], &Job::default()).unwrap();
-        // As it is once the copy is in its place and the book out of the way.
-        std::fs::copy(&book, p.to.join("本.zip")).unwrap();
-        std::fs::rename(&book, part(&book)).unwrap();
+        let ready = swapped(&p, &book);
         let held = std::fs::OpenOptions::new()
             .read(true)
             .share_mode(FILE_SHARE_READ.0)
-            .open(part(&book))
+            .open(&ready.pieces[0].aside)
             .unwrap();
         assert_eq!(ready.take_back(Failure::Changed), Failure::Stuck);
         assert_eq!(listed(&p.to), ["本.zip"]);
@@ -675,7 +816,7 @@ mod tests {
         let pieces: Vec<Piece> = ["a", "b"]
             .map(|n| {
                 std::fs::write(p.from.join(n), n).unwrap();
-                Piece { from: p.from.join(n), to: p.to.join(n) }
+                Piece::new(p.from.join(n), p.to.join(n))
             })
             .into();
         std::fs::write(p.to.join("b"), "old").unwrap();

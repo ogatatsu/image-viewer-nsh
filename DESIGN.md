@@ -82,7 +82,11 @@ chosen. Only one move or deletion runs at a time: the buttons are off meanwhile.
 A deletion has a card after 300 ms too, with the count alone, as it cannot be
 called off. Closing the window during a move asks first. During a deletion it
 waits: the card says so, and the window goes once it is done, or stays to tell of
-what could not go. Cards are 12 points from the corner, over the bar a book has there.
+what could not go. A book is only taken back if it still is the one that was moved.
+
+What could not be saved is told of in a card too, with "もう一度保存". It stays until it
+is closed or all is saved, and comes back when a save fails again. Closing the window
+asks while something is unsaved. Cards are 12 points from the corner, over the bar a book has there.
 
 "エクスプローラーで表示" shows the nearest folder left if the file is gone, and an
 alert if there is none.
@@ -100,7 +104,7 @@ Tab, as the keys turn them anyway. A right click on them has the shelf's menu fo
 book; the menu of its tab, which the keyboard reaches, shows it in Explorer and moves
 it. Moving is there only for books of the shelf. A wide page is a spread by itself. Transparent pages lie on white paper, in dark too. The slider runs the
 way the book is read. The book can be deleted from its bar, always after a
-question; its tab closes, and comes back if the file could not go. In full screen the
+question; its tab closes, and comes back in its place and at its page if the file could not go. In full screen the
 strip and the bar leave the page. Each comes back by itself: when the pointer
 touches its edge, until it is 12 points clear of it, or when Tab brings the
 keyboard into it, until that leaves, the page is pressed or Escape puts it away.

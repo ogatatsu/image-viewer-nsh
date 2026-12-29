@@ -124,13 +124,23 @@ fn read(path: &Path) -> io::Result<Vec<u8>> {
     }
     std::fs::read(path)
 }
-pub fn save<T: Serialize>(path: &Path, value: &T) {
-    let result = serde_json::to_vec_pretty(value)
-        .map_err(io::Error::from)
-        .and_then(|bytes| replace(path, &bytes, true));
-    if let Err(e) = result {
-        log::warn!("{}: {e}", path.display())
-    }
+/// Says whether it was written. Blocks.
+pub fn save<T: Serialize>(path: &Path, value: &T) -> bool {
+    let write = || -> io::Result<()> {
+        let bytes = serde_json::to_vec_pretty(value)?;
+        for wait in [20, 80, 200] {
+            // One that holds the old file is done in a moment, a full drive
+            // is not.
+            match replace(path, &bytes, true) {
+                Err(e) if e.kind() != io::ErrorKind::StorageFull => {
+                    std::thread::sleep(std::time::Duration::from_millis(wait))
+                }
+                done => return done,
+            }
+        }
+        replace(path, &bytes, true)
+    };
+    write().inspect_err(|e| log::warn!("{}: {e}", path.display())).is_ok()
 }
 /// Work that several threads do on the same files: one at a time, and none
 /// after what was asked for later.

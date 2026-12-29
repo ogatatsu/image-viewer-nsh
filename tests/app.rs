@@ -1622,6 +1622,23 @@ fn a_book_moves_with_its_tab_and_its_star_and_comes_back() -> Test {
     app.wait_for("履歴はまだありません")
 }
 #[test]
+fn another_book_in_the_place_of_a_moved_one_is_not_taken_back() -> Test {
+    let (dir, mut app) = two_folders(|_| ())?;
+    app.answer_dialogs_myself();
+    app.press("label:3二")?;
+    app.press_key("m")?;
+    app.press("id:dialog >> label:乙")?;
+    app.wait_for("「3二」を「乙」へ移動しました")?;
+    let there = dir.path().join("乙/3二.zip");
+    std::fs::remove_file(&there).unwrap();
+    zip(&there, &[(70, 100); 9]);
+    app.press("元に戻す")?;
+    says(&mut app, "移動したあとに、ファイルが別のものに置き換わったか")?;
+    answer(&mut app, "1冊を元の場所へ戻せませんでした", "閉じる")?;
+    assert!(there.exists());
+    Ok(())
+}
+#[test]
 fn a_book_being_read_moves_from_the_menu_on_its_pages() -> Test {
     let (dir, mut app) = two_folders(|_| {})?;
     open(&mut app, "label:3二")?;
@@ -1792,6 +1809,41 @@ fn the_window_stays_to_tell_of_a_deletion_that_failed() -> Test {
     assert_eq!(app.window_ids()?.len(), 1);
     assert!(library.path().join("使用中.zip").exists());
     Ok(())
+}
+/// Its tab comes back among the others, at its page.
+#[test]
+fn a_book_that_could_not_be_deleted_is_read_on_where_it_was() -> Test {
+    use std::os::windows::fs::OpenOptionsExt;
+    bin();
+    let library = tempfile::tempdir().unwrap();
+    for (name, pages) in [("甲", 5), ("乙", 7), ("丙", 9)] {
+        zip(&library.path().join(format!("{pages}{name}.zip")), &vec![(70, 100); pages]);
+    }
+    let mut app = shelf_of(library.path(), "label:5甲")?;
+    app.answer_dialogs_myself();
+    for (book, page) in [("label:5甲", "1 / 5"), ("label:7乙", "1 / 7"), ("label:9丙", "1 / 9")] {
+        app.press("本棚")?;
+        open(&mut app, book)?;
+        app.wait_for(page)?;
+    }
+    app.press_key("ctrl+shift+tab")?;
+    app.wait_for("1 / 7")?;
+    app.press_key("left")?;
+    app.press_key("left")?;
+    app.wait_for("4-5 / 7")?;
+    let held =
+        std::fs::OpenOptions::new().read(true).share_mode(1).open(library.path().join("7乙.zip")).unwrap();
+    app.press_key("delete")?;
+    answer(&mut app, "「7乙」を削除しますか？", "ごみ箱へ移す")?;
+    answer(&mut app, "1冊を削除できませんでした", "閉じる")?;
+    drop(held);
+    app.wait_for("4-5 / 7")?;
+    app.press_key("ctrl+tab")?;
+    app.wait_for("1 / 9")?;
+    app.press_key("ctrl+shift+tab")?;
+    app.wait_for("4-5 / 7")?;
+    app.press_key("ctrl+shift+tab")?;
+    app.wait_for("1 / 5")
 }
 #[test]
 fn a_narrow_bar_still_has_every_button() -> Test {

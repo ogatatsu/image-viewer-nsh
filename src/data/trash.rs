@@ -14,6 +14,9 @@ pub struct Plan {
     pub is_folder: bool,
     /// The book is a folder that stays, for what else is in it.
     pub keeps_folder: bool,
+    /// Which files are the book's could not be told: none of them may go, or
+    /// it would be torn apart.
+    pub unsure: bool,
     /// What the files were, to tell others put in their place since.
     seen: HashMap<PathBuf, Stamp>,
 }
@@ -26,7 +29,7 @@ fn stamp(file: &Path) -> Option<Stamp> {
 impl Plan {
     fn new(book: &Path, files: Vec<PathBuf>, is_folder: bool, keeps_folder: bool) -> Self {
         let seen = files.iter().filter_map(|f| Some((f.clone(), stamp(f)?))).collect();
-        Self { book: book.into(), files, is_folder, keeps_folder, seen }
+        Self { book: book.into(), files, is_folder, keeps_folder, unsure: false, seen }
     }
     /// Whether a file is not the one that was asked about.
     fn is_changed(&self) -> bool {
@@ -90,7 +93,11 @@ fn is_litter(name: &str) -> bool {
 /// books, or the whole library, may be under it.
 pub fn plan(book: &Path, registered: &[PathBuf]) -> Plan {
     if !book.is_dir() {
-        return Plan::new(book, volumes(book), false, false);
+        let (files, unsure) = match volumes(book) {
+            Ok(files) => (files, false),
+            Err(Held) => (vec![book.to_owned()], true),
+        };
+        return Plan { unsure, ..Plan::new(book, files, false, false) };
     }
     let mut only_pictures = !registered.iter().any(|r| lower(r) == lower(book));
     let mut files = vec![];
@@ -114,23 +121,47 @@ pub fn plan(book: &Path, registered: &[PathBuf]) -> Plan {
     }
     Plan::new(book, files, true, !only_pictures)
 }
+/// Another program holds a file that may be a part of the book, or its folder
+/// cannot be read.
+#[derive(Debug, PartialEq)]
+pub(super) struct Held;
+/// Where a RAR says it is in a split one: `None` for what is no RAR, or gone.
+fn place(file: &Path) -> Result<Option<unrar::VolumeInfo>, Held> {
+    use std::os::windows::fs::OpenOptionsExt;
+    // A virus scanner is done in a moment.
+    for wait in [0, 100, 300] {
+        std::thread::sleep(Duration::from_millis(wait));
+        // As the reader of RARs opens it: that does not say why it could not.
+        let share = windows::Win32::Storage::FileSystem::FILE_SHARE_READ.0;
+        match std::fs::OpenOptions::new().read(true).share_mode(share).open(file) {
+            Ok(_open) => return Ok(volume(file)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => log::info!("{}: {e}", file.display()),
+        }
+    }
+    Err(Held)
+}
 /// The files of an archive: a split RAR has more than the one it shows as.
-pub(super) fn volumes(book: &Path) -> Vec<PathBuf> {
+pub(super) fn volumes(book: &Path) -> Result<Vec<PathBuf>, Held> {
     let mut files = vec![book.to_owned()];
     let name = |p: &Path| p.file_name().map(|n| n.to_string_lossy().to_lowercase());
-    let Some(first) = name(book) else { return files };
-    let Some(stem) = first.strip_suffix(".rar") else { return files };
-    if volume(book).is_none_or(|v| v == unrar::VolumeInfo::None) {
-        return files;
+    let Some(first) = name(book) else { return Ok(files) };
+    let Some(stem) = first.strip_suffix(".rar") else { return Ok(files) };
+    if place(book)?.is_none_or(|v| v == unrar::VolumeInfo::None) {
+        return Ok(files);
     }
-    let entries = book.parent().and_then(|p| std::fs::read_dir(p).ok()).into_iter().flatten().flatten();
-    let others: Vec<(String, PathBuf)> =
-        entries.filter_map(|e| Some((name(&e.path())?, e.path()))).filter(|(n, _)| *n != first).collect();
+    let entries = book.parent().and_then(|p| std::fs::read_dir(p).ok()).ok_or(Held)?;
+    let entries = entries.collect::<Result<Vec<_>, _>>().map_err(|_| Held)?;
+    let others: Vec<(String, PathBuf)> = entries
+        .into_iter()
+        .filter_map(|e| Some((name(&e.path())?, e.path())))
+        .filter(|(n, _)| *n != first)
+        .collect();
     let belongs: Box<dyn Fn(&str) -> bool> = match archive::part(&first) {
         Some((base, own)) => {
             // A later part opened by itself is all that was asked about.
             if own.parse() != Ok(1) {
-                return files;
+                return Ok(files);
             }
             // part1, part2 … part10 are one set, part01, part02 … part10
             // another: their first numbers' lengths tell them apart. A part
@@ -149,19 +180,18 @@ pub(super) fn volumes(book: &Path) -> Vec<PathBuf> {
                 number(n).is_some_and(|n| of(&n, own.len()) && !rivals.iter().any(|r| of(&n, *r)))
             })
         }
-        // The older names: book.rar, book.r00, book.r01 …
+        // The older names: book.rar, book.r00, book.r01 … book.r99, book.s00 …
         None => Box::new(|n| {
-            n.strip_prefix(stem)
-                .and_then(|r| r.strip_prefix(".r"))
-                .is_some_and(|n| n.len() == 2 && n.bytes().all(|b| b.is_ascii_digit()))
+            let end = n.strip_prefix(stem).and_then(|r| r.strip_prefix('.')).map(str::as_bytes);
+            matches!(end, Some([b'r'..=b'z', a, b]) if a.is_ascii_digit() && b.is_ascii_digit())
         }),
     };
     for (name, path) in &others {
-        if belongs(name) && path.is_file() && volume(path) == Some(unrar::VolumeInfo::Subsequent) {
+        if belongs(name) && path.is_file() && place(path)? == Some(unrar::VolumeInfo::Subsequent) {
             files.push(path.clone())
         }
     }
-    files
+    Ok(files)
 }
 
 /// Moves the files of each plan to the Recycle Bin; what became of each, in
@@ -208,6 +238,9 @@ fn one(plan: &Plan) -> Result<(), Failure> {
         }
         if left.is_empty() {
             return Ok(());
+        }
+        if plan.unsure {
+            return Err(Failure::Other);
         }
         last = match STAND_IN.get() {
             Some(bin) => left.iter().try_for_each(|f| {
@@ -456,11 +489,34 @@ pub mod tests {
         assert_eq!(of("x.part2.rar"), ["x.part2.rar"]);
     }
     #[test]
+    fn a_split_archive_with_a_part_in_use_stays_whole() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let at = |n: &str| dir.path().join(n);
+        for (name, part) in [("x.part1.rar", 0), ("x.part2.rar", 1), ("x.part3.rar", 2)] {
+            std::fs::write(at(name), rar(Some(part))).unwrap();
+        }
+        for name in ["x.part1.rar", "x.part2.rar"] {
+            let held = std::fs::OpenOptions::new().read(true).share_mode(0).open(at(name)).unwrap();
+            let asked = plan(&at("x.part1.rar"), &[]);
+            assert!(asked.unsure);
+            drop(held);
+            assert_eq!(recycle(vec![asked]), [Err(Failure::Other)]);
+        }
+        let sure = plan(&at("x.part1.rar"), &[]);
+        assert!(!sure.unsure && sure.files.len() == 3);
+        // Junk under such a name is no part of anything, and may go.
+        std::fs::write(at("y.rar"), "junk").unwrap();
+        assert!(!plan(&at("y.rar"), &[]).unsure);
+        assert!(!plan(&at("gone.rar"), &[]).unsure);
+    }
+    #[test]
     fn a_split_archive_goes_with_its_parts() {
         let dir = tempfile::tempdir().unwrap();
         for (name, part) in [
             ("x.part1.rar", Some(0)), ("x.part2.rar", Some(1)), ("x.part10.rar", Some(9)),
             ("x.rar", Some(0)), ("x.r00", Some(1)), ("x.r01", Some(2)), ("xy.r00", Some(1)),
+            ("x.s00", Some(101)), ("x.q00", Some(1)),
             ("x 2.part1.rar", Some(0)), ("x.zip", None),
             // Books of their own, whatever their names.
             ("y.part1.rar", None), ("y.part2.rar", None), ("y.rar", None), ("y.r00", Some(1)),
@@ -470,7 +526,7 @@ pub mod tests {
         }
         let of = |n: &str| names(&plan(&dir.path().join(n), &[]));
         assert_eq!(of("x.part1.rar"), ["x.part1.rar", "x.part10.rar", "x.part2.rar"]);
-        assert_eq!(of("x.rar"), ["x.r00", "x.r01", "x.rar"]);
+        assert_eq!(of("x.rar"), ["x.r00", "x.r01", "x.rar", "x.s00"]);
         assert_eq!(of("x.zip"), ["x.zip"]);
         assert_eq!(of("y.part1.rar"), ["y.part1.rar"]);
         assert_eq!(of("y.rar"), ["y.rar"]);

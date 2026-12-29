@@ -62,6 +62,10 @@ struct Kept {
     keeping: Turns,
     saves: u64,
     saving: Turns,
+    /// The last save failed.
+    unsaved: bool,
+    /// What is still to go into the history, as that failed.
+    unlogged: Vec<Entry>,
     save: async_channel::Sender<()>,
     scans: async_channel::Sender<Scan>,
     /// The books, and the shelf they were chosen on.
@@ -78,10 +82,17 @@ enum Outside {
     Open(PathBuf),
     Reveal(PathBuf),
 }
+/// A book and the folder it goes to.
+#[derive(Clone)]
+struct Trip {
+    book: Item,
+    to: PathBuf,
+    /// Its files as the move left them that this one takes back.
+    was: Option<Plan>,
+}
 /// Books to take elsewhere.
 struct Move {
-    /// Each with the folder it goes to.
-    books: Vec<(Item, PathBuf)>,
+    books: Vec<Trip>,
     /// The shelf they were chosen on, if they were.
     from: Option<u64>,
     /// It takes back the last one.
@@ -110,8 +121,8 @@ pub struct Progress {
 pub struct Notice {
     pub id: u64,
     pub text: String,
-    /// The books moved, and the folder each was in.
-    back: Rc<Vec<(Item, PathBuf)>>,
+    /// The books moved, each on its way back.
+    back: Rc<Vec<Trip>>,
 }
 impl Notice {
     pub fn can_undo(&self) -> bool {
@@ -161,6 +172,10 @@ pub struct State {
     pub history_open: Signal<bool>,
     /// Counts the changes to that list.
     pub logged: Signal<u64>,
+    /// Something to remember could not be written: it is only in memory.
+    pub unsaved: Signal<bool>,
+    /// The card that says so.
+    pub tell_unsaved: Signal<bool>,
     /// Whether to close it all the same is being asked.
     pub asked: Signal<bool>,
     /// The window goes as soon as the move is called off, or the deletion done.
@@ -367,6 +382,8 @@ impl State {
             notice: signal_with(None, SignalEquals::Never),
             history_open: signal(false),
             logged: signal(0),
+            unsaved: signal(false),
+            tell_unsaved: signal(false),
             asked: signal(false),
             closing: signal(false),
             window_full: signal_with(None, SignalEquals::Never),
@@ -386,6 +403,8 @@ impl State {
                 keeping: Turns::default(),
                 saves: 0,
                 saving: Turns::default(),
+                unsaved: false,
+                unlogged: vec![],
                 save,
                 scans,
                 deletes,
@@ -415,7 +434,10 @@ impl State {
             while saves.recv().await.is_ok() {
                 timer(Duration::from_millis(500)).await;
                 while saves.try_recv().is_ok() {}
-                s.save_now(false);
+                if let Ok(done) = blocking(s.writing()).await {
+                    s.wrote(done)
+                }
+                s.log(vec![]).await
             }
         });
         spawn(async move {
@@ -508,13 +530,36 @@ impl State {
     // Saving.
 
     /// Saves settings, record and favorites in a moment.
-    fn save(self) {
+    pub fn save(self) {
         self.kept.with(|k| {
             let _ = k.save.try_send(());
         })
     }
-    /// Saves them now: `wait` as the app is about to end.
-    pub fn save_now(self, wait: bool) {
+    /// Saves them now, as the app is about to end, and says whether nothing is
+    /// left unsaved. Blocks.
+    pub fn save_now(self) -> bool {
+        self.wrote(self.writing()());
+        let (path, entries) = self.kept.with(|k| (k.paths.history(), std::mem::take(&mut k.unlogged)));
+        let done = history::add(&path, &entries);
+        self.added(entries, done);
+        !self.unsaved.get_untracked()
+    }
+    /// Takes in what came of a save: `None` if a later one was done before.
+    fn wrote(self, done: Option<bool>) {
+        if let Some(done) = done {
+            self.kept.with(|k| k.unsaved = !done);
+            self.note_unsaved()
+        }
+    }
+    fn note_unsaved(self) {
+        let unsaved = self.kept.with(|k| k.unsaved || !k.unlogged.is_empty());
+        batch(|| {
+            self.unsaved.set(unsaved);
+            self.tell_unsaved.set(unsaved)
+        })
+    }
+    /// The work of a save, with what there is to save now.
+    fn writing(self) -> impl FnOnce() -> Option<bool> + Send + 'static {
         let (paths, unread) = self.kept.with(|k| (k.paths.clone(), k.unread.clone()));
         let settings = self.settings.get_untracked();
         let reading = self.reading.with_untracked(|r| r.clone());
@@ -524,15 +569,19 @@ impl State {
             (k.saves, k.saving.clone())
         });
         // One at a time: a save under way ends before the last one is made.
-        let write = move || {
+        move || {
+            let mut done = None;
             saving.take(turn, || {
                 let free = |path: &PathBuf| !unread.contains(path);
-                Some(paths.favorites()).filter(free).inspect(|p| store::save(p, &favorites));
-                Some(paths.settings()).filter(free).inspect(|p| store::save(p, &settings));
-                Some(paths.reading()).filter(free).inspect(|p| store::save(p, &reading));
-            })
-        };
-        if wait { write() } else { drop(blocking(write)) }
+                let all = [
+                    Some(paths.favorites()).filter(free).is_none_or(|p| store::save(&p, &favorites)),
+                    Some(paths.settings()).filter(free).is_none_or(|p| store::save(&p, &settings)),
+                    Some(paths.reading()).filter(free).is_none_or(|p| store::save(&p, &reading)),
+                ];
+                done = Some(!all.contains(&false))
+            });
+            done
+        }
     }
     pub fn set(self, change: impl FnOnce(&mut Settings)) {
         self.settings.update(change);
@@ -745,7 +794,15 @@ impl State {
     async fn ask_and_delete(self, books: Vec<Item>, from: Option<u64>) {
         let registered = self.settings.with_untracked(|s| s.folders.clone());
         let paths: Vec<_> = books.iter().map(|b| b.path.clone()).collect();
-        let look = move || paths.iter().map(|p| trash::plan(p, &registered)).collect::<Vec<_>>();
+        let no_settings = self.no_settings();
+        let look = move || {
+            let plan = |p: &PathBuf| {
+                // Any of them may be registered then: their folders stay.
+                let own = no_settings.then(|| p.clone());
+                trash::plan(p, &registered.iter().cloned().chain(own).collect::<Vec<_>>())
+            };
+            paths.iter().map(plan).collect::<Vec<_>>()
+        };
         let Ok(plans) = blocking(look).await else { return };
         // A folder whose pictures are gone, or that never had any.
         let (books, plans): (Vec<_>, Vec<_>) =
@@ -779,14 +836,17 @@ impl State {
         if !answer.await.is_ok_and(|a| a.action.as_deref() == Some("delete")) {
             return;
         }
-        // An open book has its file open.
-        let open: Vec<Tab> = self.tabs.with_untracked(|t| {
-            t.iter().filter(|t| books.iter().any(|b| same(&b.path, &t.path))).cloned().collect()
+        // An open book has its file open. Each tab with its place, and at the
+        // page it shows.
+        let open: Vec<(usize, Tab)> = self.tabs.with_untracked(|t| {
+            let of = |t: &Tab| books.iter().any(|b| same(&b.path, &t.path));
+            t.iter().cloned().enumerate().filter(|(_, t)| of(t)).collect()
         });
+        let open: Vec<_> = open.into_iter().map(|(place, tab)| (place, self.at_page(tab))).collect();
         let active = self.active.get_untracked();
         batch(|| {
             self.deleting.set(books.len());
-            open.iter().for_each(|t| self.take_away(t.id))
+            open.iter().for_each(|(_, t)| self.take_away(t.id))
         });
         let done = blocking(move || trash::recycle(plans)).await;
         let done = done.unwrap_or_else(|_| vec![Err(Failure::Other); books.len()]);
@@ -810,9 +870,20 @@ impl State {
                 shelf.forget(&gone, failed.is_empty() && from == Some(shelf.id))
             }
             gone.iter().for_each(|path| self.forget_closed(path));
-            // What is still there opens again.
-            for tab in open.iter().filter(|t| failed.iter().any(|(b, _)| same(&b.path, &t.path))) {
-                self.open(&tab.path, active != Some(tab.id))
+            // What is still there opens again, where it was among the others.
+            let mut less = 0;
+            for (place, tab) in open {
+                if !failed.iter().any(|(b, _)| same(&b.path, &tab.path)) {
+                    less += 1;
+                    continue;
+                }
+                let shown = active == Some(tab.id);
+                // Unless it was opened again meanwhile.
+                if self.tabs.with_untracked(|t| t.iter().any(|t| same(&t.path, &tab.path))) {
+                    continue;
+                }
+                self.forget_closed(&tab.path);
+                self.put_back(tab, place - less, shown)
             }
         });
         self.rescan();
@@ -859,7 +930,7 @@ impl State {
     pub fn move_to(self, folder: &Path) {
         let Some(Pick { books, from }) = self.picking.get_untracked() else { return };
         self.picking.set(None);
-        let books = books.iter().map(|b| (b.clone(), folder.to_owned())).collect();
+        let books = books.iter().map(|b| Trip { book: b.clone(), to: folder.into(), was: None }).collect();
         self.send_off(Move { books, from, undo: false })
     }
     /// Takes the books of the last move back to where they were.
@@ -913,18 +984,19 @@ impl State {
         let registered = self.settings.with_untracked(|s| s.folders.clone());
         // Those there already have nowhere to go.
         let (there, books): (Vec<_>, Vec<_>) =
-            books.into_iter().partition(|(b, to)| b.path.parent().is_some_and(|p| same(p, to)));
+            books.into_iter().partition(|t| t.book.path.parent().is_some_and(|p| same(p, &t.to)));
         let many = books.len();
         let show = |at: usize, name: &str, done: f32| {
             let next = Progress { at, many, name: name.into(), done, undo, stopping: job.stopped() };
             self.moving.set(Some(next))
         };
-        show(1, books.first().map_or("", |(b, _)| b.name.as_str()), 0.);
-        let all: Vec<_> = books.iter().map(|(b, to)| (b.path.clone(), to.clone())).collect();
+        show(1, books.first().map_or("", |t| t.book.name.as_str()), 0.);
+        let all: Vec<_> = books.iter().map(|t| (t.book.path.clone(), t.to.clone())).collect();
         let weight = blocking(move || moving::weigh(&all)).await.unwrap_or(0);
-        let mut gone: HashSet<PathBuf> = there.into_iter().map(|(b, _)| b.path).collect();
+        let mut gone: HashSet<PathBuf> = there.into_iter().map(|t| t.book.path).collect();
+        let no_settings = self.no_settings();
         let (mut back, mut failed) = (vec![], vec![]);
-        for (i, (book, to)) in books.iter().enumerate() {
+        for (i, Trip { book, to, was }) in books.iter().enumerate() {
             let done = || match weight {
                 0 => i as f32 / many as f32 * 100.,
                 all => (job.bytes() as f32 / all as f32 * 100.).min(100.),
@@ -932,8 +1004,14 @@ impl State {
             show(i + 1, &book.name, done());
             let look = {
                 let (path, to, job) = (book.path.clone(), to.clone(), job.clone());
-                let registered = registered.clone();
-                blocking(move || moving::prepare(&path, &to, &registered, &job))
+                let (registered, was) = (registered.clone(), was.clone());
+                blocking(move || {
+                    // It may be a registered one.
+                    if no_settings && path.is_dir() {
+                        return Err(moving::Failure::Unknown);
+                    }
+                    moving::prepare_known(&path, &to, &registered, was.as_ref(), &job)
+                })
             };
             let looked = async { look.await.unwrap_or(Err(moving::Failure::Other)) };
             let ready = {
@@ -952,14 +1030,15 @@ impl State {
                     // What is open has its file open.
                     self.let_go(&book.path);
                     let (dir, old) = (self.kept.with(|k| k.paths.thumbs()), book.clone());
-                    let job = job.clone();
+                    let (job, registered) = (job.clone(), registered.clone());
                     let went = blocking(move || {
                         let path = ready.finish(&job)?;
+                        let left = trash::plan(&path, &registered);
                         let new = Item { path, ..old.clone() };
                         // Its cover is still good, under another name.
                         let (was, is) = (thumbs::file(&dir, &old), thumbs::file(&dir, &new));
                         let cover = std::fs::copy(was, is).is_ok();
-                        Ok((new, cover))
+                        Ok((new, cover, left))
                     });
                     went.await.unwrap_or(Err(moving::Failure::Other))
                 }
@@ -973,11 +1052,11 @@ impl State {
             };
             self.log(vec![entry]).await;
             match went {
-                Ok((new, cover)) => {
+                Ok((new, cover, left)) => {
                     self.follow(book, &new, cover, from);
                     gone.insert(book.path.clone());
                     if let Some(was) = book.path.parent() {
-                        back.push((new, was.to_owned()))
+                        back.push(Trip { book: new, to: was.to_owned(), was: Some(left) })
                     }
                 }
                 Err(e) => {
@@ -1028,10 +1107,10 @@ impl State {
         let text = match (&back[..], undo) {
             ([], _) if stopped > 0 => "移動を中止しました".to_owned(),
             ([], _) => return,
-            ([(one, _)], true) => format!("「{}」を元の場所へ戻しました", one.name),
+            ([Trip { book: one, .. }], true) => format!("「{}」を元の場所へ戻しました", one.name),
             (some, true) => format!("{}冊を元の場所へ戻しました", some.len()),
-            ([(one, _)], false) => format!("「{}」を「{}」へ移動しました", one.name, place_of(one)),
-            (some, false) => format!("{}冊を「{}」へ移動しました", some.len(), place_of(&some[0].0)),
+            ([Trip { book: one, .. }], false) => format!("「{}」を「{}」へ移動しました", one.name, place_of(one)),
+            (some, false) => format!("{}冊を「{}」へ移動しました", some.len(), place_of(&some[0].book)),
         };
         let text = if stopped > 0 && !back.is_empty() { format!("中止しました。{text}") } else { text };
         let back = Rc::new(if undo { vec![] } else { back });
@@ -1106,12 +1185,33 @@ impl State {
 
     // What was done to the files.
 
+    /// Adds them to the history, after those that could not be before.
     async fn log(self, entries: Vec<Entry>) {
-        let path = self.kept.with(|k| k.paths.history());
-        if let Ok(Err(e)) = blocking(move || history::add(&path, &entries)).await {
-            log::warn!("history: {e}")
+        let (path, mut all) = self.kept.with(|k| (k.paths.history(), std::mem::take(&mut k.unlogged)));
+        all.extend(entries);
+        if all.is_empty() {
+            return;
         }
+        let add = {
+            let all = all.clone();
+            move || history::add(&path, &all)
+        };
+        let done = blocking(add).await.unwrap_or_else(|_| Err(std::io::ErrorKind::Other.into()));
+        self.added(all, done);
         self.logged.update(|n| *n += 1)
+    }
+    /// Keeps the entries for later if they could not be added.
+    fn added(self, entries: Vec<Entry>, done: std::io::Result<()>) {
+        if let Err(e) = done {
+            log::warn!("history: {e}");
+            self.kept.with(|k| k.unlogged.splice(0..0, entries).for_each(drop));
+        }
+        self.note_unsaved()
+    }
+    /// The history was cleared: what is still to go into it too.
+    pub fn forget_log(self) {
+        self.kept.with(|k| k.unlogged.clear());
+        self.note_unsaved()
     }
     pub fn history_file(self) -> PathBuf {
         self.kept.with(|k| k.paths.history())
@@ -1219,9 +1319,7 @@ impl State {
             self.closed.set(closed);
             match last {
                 Closed::Book { tab, place } => {
-                    let id = self.next_id();
-                    self.tabs.update(|t| t.insert(place.min(t.len()), Tab { id, ..tab }));
-                    self.active.set(Some(id))
+                    self.put_back(tab, place, true)
                 }
                 Closed::Shelf { shelf, place } => {
                     self.shelves.update(|s| s.insert(place.min(s.len()), shelf));
@@ -1229,6 +1327,21 @@ impl State {
                 }
             }
         })
+    }
+
+    /// Opens a tab taken away before again, in its place.
+    fn put_back(self, tab: Tab, place: usize, show: bool) {
+        let id = self.next_id();
+        self.tabs.update(|t| t.insert(place.min(t.len()), Tab { id, ..tab }));
+        if show {
+            self.active.set(Some(id))
+        }
+    }
+    /// The tab, to open again at the page it shows. One not read yet keeps
+    /// where it was to start.
+    fn at_page(self, tab: Tab) -> Tab {
+        let at = self.reader_of(tab.id).and_then(|r| r.page_name()).or_else(|| tab.at.clone());
+        Tab { at, ..tab }
     }
 
     /// Opens a book, or shows its tab.
@@ -1324,11 +1437,7 @@ impl State {
     pub fn close(self, id: u64) {
         let tabs = self.tabs.get_untracked();
         let Some(place) = tabs.iter().position(|t| t.id == id) else { return };
-        let mut tab = tabs[place].clone();
-        // One closed before it was read keeps where it was to start.
-        if let Some(at) = self.reader_of(id).and_then(|r| r.page_name()) {
-            tab.at = Some(at)
-        }
+        let tab = self.at_page(tabs[place].clone());
         batch(|| {
             self.take_away(id);
             self.keep_closed(Closed::Book { tab, place })

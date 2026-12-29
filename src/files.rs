@@ -98,6 +98,23 @@ pub fn cards(s: State) -> impl IntoElement {
             })
         }))
         .child(dynamic(move || s.notice.get().map(|n| notice(s, n))))
+        .child(when(s.tell_unsaved, move || unsaved(s)))
+}
+/// Stays until it is closed or all is saved.
+fn unsaved(s: State) -> impl IntoElement {
+    let text = "変更や履歴を保存できませんでした。空き容量が足りないか、ほかのアプリがファイルを使っている可能性があります。";
+    let hide = move || s.tell_unsaved.set(false);
+    ui::card(|| false, Some(text.into()))
+        .child(
+            ui::card_row()
+                .child(ui::body(text).flex_1().min_w_0())
+                .child(ui::tool(ui::Tool::new("知らせを閉じる", Glyph::Close), hide)),
+        )
+        // It comes back if that fails too.
+        .child(ui::card_row().child(ui::text_button("もう一度保存", None, false, move || {
+            hide();
+            s.save()
+        })))
 }
 /// Whether `on` has lasted a while. Most moves and deletions are over before.
 fn overdue(on: Memo<bool>) -> Signal<bool> {
@@ -234,8 +251,9 @@ pub fn history(s: State) -> impl IntoElement {
                 .await;
             if answer.is_ok_and(|a| a.action.as_deref() == Some("clear")) {
                 let file = s.history_file();
-                if let Ok(Err(e)) = blocking(move || history::clear(&file)).await {
-                    log::warn!("history: {e}")
+                match blocking(move || history::clear(&file)).await {
+                    Ok(Ok(())) => s.forget_log(),
+                    other => log::warn!("history: {other:?}"),
                 }
                 s.logged.update(|n| *n += 1)
             }

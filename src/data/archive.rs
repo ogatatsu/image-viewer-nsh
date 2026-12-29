@@ -471,10 +471,15 @@ pub struct Facts {
 fn sum(files: &[PathBuf]) -> u64 {
     files.iter().filter_map(|f| std::fs::metadata(f).ok()).map(|m| m.len()).sum()
 }
+/// The size of an archive with its parts, or without them while those cannot
+/// be told.
+fn volumes_bytes(path: &Path) -> u64 {
+    sum(&super::trash::volumes(path).unwrap_or_else(|_| vec![path.to_owned()]))
+}
 /// How much a book takes, all its files together.
 pub fn bytes(path: &Path) -> u64 {
     if !path.is_dir() {
-        return sum(&super::trash::volumes(path));
+        return volumes_bytes(path);
     }
     match Book::folder(path).map(|b| b.source) {
         Ok(Source::Folder(files)) => sum(&files),
@@ -494,7 +499,7 @@ pub fn facts(path: &Path) -> Result<Facts, String> {
         m if m.starts_with(b"7z\xBC\xAF\x27\x1C") => ("7zアーカイブ", seven_pages(path)?.0.len()),
         _ => ("ZIPアーカイブ", Book::zip(path)?.len()),
     };
-    Ok(Facts { kind, pages, bytes: sum(&super::trash::volumes(path)) })
+    Ok(Facts { kind, pages, bytes: volumes_bytes(path) })
 }
 
 fn zip_entry(zip: &mut Zip, index: usize, limit: u64) -> Result<Vec<u8>, String> {
