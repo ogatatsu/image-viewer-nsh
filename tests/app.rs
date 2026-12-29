@@ -92,6 +92,26 @@ fn a_folder_registers_and_its_books_open_in_tabs() -> Test {
     app.wait_for("label:本 2")
 }
 #[test]
+fn the_shelf_marks_the_books_that_are_open() -> Test {
+    let library = library();
+    let mut app = shelf(&library)?;
+    let gone = Duration::from_secs(5);
+    app.wait_for("label:本 2")?;
+    app.wait_for_gone("開いています", gone)?;
+    open(&mut app, "label:本 2")?;
+    app.wait_for("1 / 9")?;
+    app.press("本棚")?;
+    // On that one alone.
+    app.wait_for("label:本 2 >> 開いています")?;
+    app.wait_for_gone("label:本 10 >> 開いています", gone)?;
+    // Until its tab is closed.
+    app.press_key("ctrl+tab")?;
+    app.wait_for("1 / 9")?;
+    app.press_key("ctrl+w")?;
+    app.wait_for("label:本 2")?;
+    app.wait_for_gone("開いています", gone)
+}
+#[test]
 fn the_reader_changes_how_pages_are_laid_out() -> Test {
     let library = library();
     let mut app = shelf(&library)?;

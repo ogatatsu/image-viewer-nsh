@@ -101,6 +101,11 @@ fn unmarked() -> AdaptiveColor {
 fn on_mark() -> AdaptiveColor {
     role("on-mark", || theme().primary_foreground)
 }
+/// The badge of a book that has a tab, under `on_mark`. It is not `mark`,
+/// which says that a book is chosen.
+fn opened_bg() -> AdaptiveColor {
+    role("opened", || theme().primary)
+}
 /// The star of a favorite.
 fn favorite_ink() -> AdaptiveColor {
     role("favorite", || theme().primary)
@@ -1147,6 +1152,8 @@ pub struct Cover {
     pub failed: Rc<dyn Fn() -> bool>,
     /// Whether it is chosen, while books are being chosen.
     pub chosen: Rc<dyn Fn() -> Option<bool>>,
+    /// Whether a tab has it.
+    pub opened: Rc<dyn Fn() -> bool>,
     pub favorite: Rc<dyn Fn() -> bool>,
     pub flip_favorite: Rc<dyn Fn()>,
     pub favorite_keys: Rc<dyn Fn() -> SharedString>,
@@ -1155,8 +1162,19 @@ pub struct Cover {
     pub stop: Rc<dyn Fn() -> bool>,
 }
 pub fn cover(c: Cover, handle: &ElementRef) -> View {
-    let Cover { title, picture, failed, chosen, favorite, flip_favorite, favorite_keys, width, stop } =
-        c;
+    let Cover {
+        title,
+        picture,
+        failed,
+        chosen,
+        opened,
+        favorite,
+        flip_favorite,
+        favorite_keys,
+        width,
+        stop,
+    } = c;
+    let spoken = opened.clone();
     let (c1, c2) = (chosen.clone(), chosen.clone());
     let named = title.clone();
     // A view rather than a button: a press says the keys held with it.
@@ -1166,6 +1184,7 @@ pub fn cover(c: Cover, handle: &ElementRef) -> View {
         .group()
         .focusable(move || stop())
         .label(move || named())
+        .accessibility_description(move || SharedString::from(if spoken() { OPENED } else { "" }))
         .accessibility_state(move || nsh_core::AccessibilityState {
             selected: c1() == Some(true),
             ..Default::default()
@@ -1230,7 +1249,8 @@ pub fn cover(c: Cover, handle: &ElementRef) -> View {
                         .duration(motion(FAST)),
                 )
                 .child(star(favorite, chosen.clone(), flip_favorite, favorite_keys))
-                .child(choice(chosen)),
+                .child(choice(chosen))
+                .child(when(move || opened(), opened_badge)),
         )
         .child(
             view()
@@ -1238,6 +1258,28 @@ pub fn cover(c: Cover, handle: &ElementRef) -> View {
                 .w_full()
                 .child(name_text(move || title(), move || width.get(), 2)),
         )
+}
+
+const OPENED: &str = "開いています";
+/// Says on a cover that a tab has the book, in the corner the star and the
+/// mark of a chosen one leave free.
+fn opened_badge() -> View {
+    view()
+        .absolute()
+        .bottom(px(8.))
+        .left(px(8.))
+        .h(px(CHOICE))
+        .px_2()
+        .gap_1()
+        .flex_row()
+        .items_center()
+        .rounded(px(CHOICE / 2.))
+        .bg(opened_bg)
+        // The pointer is for the cover, and the cover says it aloud.
+        .pointer_events(nsh_core::PointerEvents::None)
+        .accessibility_elements_hidden(true)
+        .child(icon_of(Glyph::Book, 14., on_mark))
+        .child(caption(OPENED).text_color(on_mark))
 }
 
 /// The star in a cover's corner: always there on a favorite, and under the

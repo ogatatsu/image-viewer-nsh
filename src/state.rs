@@ -1529,6 +1529,10 @@ impl State {
         Tab { from_end: tab.from_end && at.is_none(), at, ..tab }
     }
 
+    /// Whether a tab has the book.
+    pub fn is_open(self, path: &Path) -> bool {
+        self.tabs.with(|t| t.iter().any(|t| same(&t.path, path)))
+    }
     /// Opens a book of a shelf that shows `row`, or shows its tab.
     pub fn open(self, path: &Path, row: Rc<Vec<PathBuf>>, behind: bool) {
         self.open_at(path, None, Some(row), behind)

@@ -744,6 +744,9 @@ fn cell(
                     item.with(|i| i.as_ref().is_some_and(|i| h.chosen.with(|c| c.contains(&i.path))))
                 })
             }),
+            opened: Rc::new(move || {
+                item.with(|i| i.as_ref().is_some_and(|i| s.is_open(&i.path)))
+            }),
             favorite: Rc::new(move || {
                 item.with(|i| i.as_ref().is_some_and(|i| s.is_favorite(&i.path)))
             }),

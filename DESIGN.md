@@ -8,10 +8,11 @@ choice, and is as it was left when it shows again.
 
 ## Foundation
 
-- Colors are theme roles only. The app adds seven to theme.json: `selected`
+- Colors are theme roles only. The app adds eight to theme.json: `selected`
   (a chosen tab, folder or cell), `mark` (the mark of a chosen cover) with `on-mark` for ink on it, `unmarked` (the line
   of a mark not set, which is `on-mark` inside in dark too: it lies on paper),
-  `favorite` (the star of a favorite), `scrim` (what dims the window behind a
+  `opened` (the badge of a book that has a tab, the same in dark as it lies on covers too,
+  and not `mark`, which means chosen), `favorite` (the star of a favorite), `scrim` (what dims the window behind a
   dialog), and `stage` (the surface around the pages,
   a step off the background so white pages have an edge). It also deepens
   `muted-foreground`, `ring` and `destructive`: text keeps 4.5 to 1 and the
@@ -55,7 +56,9 @@ after a click too, and the covers have the focus whenever the shelf comes up. Th
 grid is one stop of Tab; the arrows move in it, and it scrolls only as far as
 it takes to have the whole cover in view. Favorites are a place of
 their own beside the folders. A star is on a favorite's cover, and comes under
-the pointer on the others. On the right a 248 point panel says what is known
+the pointer on the others. A book that has a tab, of
+whichever shelf, has a badge at the bottom left of its cover, with an icon and
+"開いています", which is read out after the title. On the right a 248 point panel says what is known
 of the book in focus; it can be put away, and leaves by itself when the covers
 need the room; its button is off then. With one book chosen it tells of that
 one, wherever the focus is; with several of them together: how many, their size,
@@ -173,6 +176,8 @@ of the keyboard in use. No shortcut runs while the dialog is open.
 - Covers: fade in over 180 ms once made; instant under reduced motion.
 - Choosing books: the marks and the line around a chosen cover fade over
   120 ms. The toolbar swaps at once: it is another set of commands.
+- The badge of an open book: comes and goes at once, as an answer to the click that
+  opens it behind, and as covers scroll by.
 - The star on a cover: fades over 120 ms and scales when pressed; its shape
   swaps at once.
 - Full screen chrome: the strip and the bar slide 40 points over 180 ms
