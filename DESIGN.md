@@ -75,7 +75,8 @@ and a button to call it off. Then it says what became of it, with "元に戻す"
 10 seconds, which stop while the pointer or the focus is on the card or a dialog
 is over it. Books that stayed are told of in an alert, by reason, and stay
 chosen. Only one move or deletion runs at a time: the buttons are off meanwhile.
-Closing the window during a move asks first.
+Closing the window during a move asks first. During a deletion it waits: a card
+says so, and the window goes once it is done, or stays to tell of what could not go.
 
 The clock beside the button that registers folders opens the history, a dialog
 as tall as the shortcuts' with a virtual list: title and time, what was done, why
@@ -86,7 +87,7 @@ question. In a bar under 660 points the buttons to move and delete are icons.
 
 Pages are read right to left unless the book is set otherwise, two at a time,
 with the cover alone; that button is off page by page. The pages are no stop of
-Tab, as the keys turn them anyway. A wide page is a spread by itself. The slider runs the
+Tab, as the keys turn them anyway. A wide page is a spread by itself. Transparent pages lie on white paper, in dark too. The slider runs the
 way the book is read. The book can be deleted from its bar, always after a
 question; its tab closes, and comes back if the file could not go. In full screen the
 strip and the bar leave the page. Each comes back by itself: when the pointer
@@ -138,5 +139,6 @@ of the keyboard in use. No shortcut runs while the dialog is open.
   hover and press with color over 120 ms, as the folders on the left do.
 - The card of a move: fades in and rises 8 points over 180 ms ease-out, fades out
   over 180 ms; its bar follows over 120 ms. Instant under reduced motion.
+- The card of a deletion the window waits for: comes and goes as the card of a move.
 - Files dragged over the window: the drop wash fades in over 120 ms. What a
   drop would do shows once the files are looked at.

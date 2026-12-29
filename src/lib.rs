@@ -56,6 +56,7 @@ pub fn App() -> impl IntoElement {
     s.take(given(&launch()), false);
     let open = signal(true);
     let moving = computed(move || s.moving.with(|m| m.is_some()));
+    let at_work = computed(move || moving.get() || s.deleting.get());
     let asked = s.asked;
     spawn(async move {
         loop {
@@ -79,17 +80,23 @@ pub fn App() -> impl IntoElement {
             });
             a
         })
-        // The end of the app would cut a copy short: it asks first.
+        // The end of the app would cut a copy short: it asks first. A deletion
+        // it lets end.
         .attributes(move || {
             let mut a = WindowAttributes::default();
-            a.close_on_press = Some(!moving.get());
+            a.close_on_press = Some(!at_work.get());
             a
         })
         .on_close_press(move |_| {
-            if moving.get_untracked() && !asked.get_untracked() {
+            if at_work.get_untracked() && !asked.get_untracked() {
                 asked.set(true);
                 spawn(async move {
-                    if stops(s).await {
+                    let goes = if moving.get_untracked() {
+                        stops(s).await
+                    } else {
+                        s.delete_to_close().await
+                    };
+                    if goes {
                         s.save_now(true);
                         open.set(false)
                     }

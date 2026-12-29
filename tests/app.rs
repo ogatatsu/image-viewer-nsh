@@ -1653,6 +1653,47 @@ fn a_deleted_book_is_in_the_history() -> Test {
     app.wait_for("ごみ箱へ移しました")?;
     app.wait_for("消す本")
 }
+/// A deletion that waits for a file in use, with the window told to close.
+fn closing_on_a_deletion() -> Result<(tempfile::TempDir, std::fs::File, Headless), String> {
+    use std::os::windows::fs::OpenOptionsExt;
+    bin();
+    let library = tempfile::tempdir().unwrap();
+    let book = library.path().join("使用中.zip");
+    zip(&book, &[(70, 100)]);
+    let mut app = shelf_of(library.path(), "label:使用中")?;
+    app.wait(Duration::from_millis(300))?;
+    app.answer_dialogs_myself();
+    app.press("label:使用中")?;
+    // Others may read it, but not take it away.
+    let held = std::fs::OpenOptions::new().read(true).share_mode(1).open(&book).unwrap();
+    app.press_key("delete")?;
+    answer(&mut app, "「使用中」を削除しますか？", "ごみ箱へ移す")?;
+    app.press_window_close("main")?;
+    app.wait_for("ごみ箱へ移しています。終わると閉じます。")?;
+    assert_eq!(app.window_ids()?.len(), 1);
+    Ok((library, held, app))
+}
+#[test]
+fn closing_the_window_waits_for_a_deletion() -> Test {
+    let (library, held, mut app) = closing_on_a_deletion()?;
+    drop(held);
+    let end = std::time::Instant::now() + SOON;
+    while !app.window_ids()?.is_empty() && std::time::Instant::now() < end {
+        app.wait(Duration::from_millis(20))?;
+    }
+    assert_eq!(app.window_ids()?.len(), 0);
+    assert!(!library.path().join("使用中.zip").exists());
+    Ok(())
+}
+#[test]
+fn the_window_stays_to_tell_of_a_deletion_that_failed() -> Test {
+    let (library, _held, mut app) = closing_on_a_deletion()?;
+    answer(&mut app, "1冊を削除できませんでした", "閉じる")?;
+    app.wait(Duration::from_millis(100))?;
+    assert_eq!(app.window_ids()?.len(), 1);
+    assert!(library.path().join("使用中.zip").exists());
+    Ok(())
+}
 #[test]
 fn a_narrow_bar_still_has_every_button() -> Test {
     let library = library();

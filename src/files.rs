@@ -91,6 +91,13 @@ pub fn cards(s: State) -> impl IntoElement {
     });
     ui::corner()
         .child(when(late, move || progress(s)))
+        .child(when(
+            move || s.closing.get() && s.deleting.get(),
+            || {
+                let text = "ごみ箱へ移しています。終わると閉じます。";
+                ui::card(|| false, Some(text.into())).child(ui::card_row().child(ui::body(text)))
+            },
+        ))
         .child(dynamic(move || s.notice.get().map(|n| notice(s, n))))
 }
 fn progress(s: State) -> impl IntoElement {

@@ -52,7 +52,8 @@ pub fn size(bytes: &[u8]) -> Option<(u32, u32)> {
     Some(if jpeg && orientation(bytes) >= 5 { (h, w) } else { (w, h) })
 }
 
-/// Decodes `bytes` scaled to exactly `target`.
+/// Decodes `bytes` scaled to exactly `target`, on white paper where they are
+/// transparent.
 pub fn decode(bytes: &[u8], target: (u32, u32)) -> Result<Pixels, String> {
     let (w, h) = target;
     if w == 0 || h == 0 {
@@ -62,7 +63,8 @@ pub fn decode(bytes: &[u8], target: (u32, u32)) -> Result<Pixels, String> {
     // Scaled before it is turned, so the turn moves fewer pixels.
     let (sw, sh) = if turn >= 5 { (h, w) } else { (w, h) };
     let raw = raw(bytes, Some((sw, sh)))?;
-    let pixels = to_rgba(resize(raw, sw, sh)?);
+    let mut pixels = to_rgba(resize(raw, sw, sh)?);
+    on_paper(&mut pixels.data);
     Ok(oriented(pixels, turn))
 }
 
@@ -206,6 +208,17 @@ fn to_rgba(raw: Raw) -> Pixels {
     Pixels { width: raw.width, height: raw.height, data }
 }
 
+/// Black lines on nothing would be lost on a dark window.
+fn on_paper(rgba: &mut [u8]) {
+    for pixel in rgba.chunks_exact_mut(4).filter(|p| p[3] < 255) {
+        let alpha = pixel[3] as u32;
+        for v in &mut pixel[..3] {
+            *v = ((*v as u32 * alpha + 255 * (255 - alpha)) / 255) as u8
+        }
+        pixel[3] = 255
+    }
+}
+
 /// Turns the pixels the way EXIF orientation `turn` (1 to 8) asks.
 fn oriented(p: Pixels, turn: u8) -> Pixels {
     if !(2..=8).contains(&turn) {
@@ -326,15 +339,9 @@ mod wic {
 
 /// Encodes a thumbnail.
 pub fn to_jpeg(p: &Pixels, quality: u8) -> Result<Vec<u8>, String> {
-    let rgb: Vec<u8> = p
-        .data
-        .chunks_exact(4)
-        .flat_map(|c| {
-            // Transparent pages are read on white paper.
-            let over = |v: u8| ((v as u32 * c[3] as u32 + 255 * (255 - c[3] as u32)) / 255) as u8;
-            [over(c[0]), over(c[1]), over(c[2])]
-        })
-        .collect();
+    let mut data = p.data.clone();
+    on_paper(&mut data);
+    let rgb: Vec<u8> = data.chunks_exact(4).flat_map(|c| [c[0], c[1], c[2]]).collect();
     let mut out = vec![];
     image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, quality)
         .encode(&rgb, p.width, p.height, image::ExtendedColorType::Rgb8)
@@ -388,6 +395,15 @@ mod tests {
         assert_eq!((p.width, p.height), (400, 200));
         let p = decode_within(&bytes, (4000, 6000)).unwrap();
         assert_eq!((p.width, p.height), (1000, 500));
+    }
+    #[test]
+    fn transparent_pages_are_on_white_paper() {
+        // Clear on the left, black on the right, in between half of each.
+        let line = [[0, 0, 0, 0], [0, 0, 0, 128], [0, 0, 0, 255]].concat();
+        let mut png = Cursor::new(vec![]);
+        image::RgbaImage::from_raw(3, 1, line).unwrap().write_to(&mut png, image::ImageFormat::Png).unwrap();
+        let p = decode(png.get_ref(), (3, 1)).unwrap();
+        assert_eq!(p.data, [[255; 4], [127, 127, 127, 255], [0, 0, 0, 255]].concat());
     }
     #[test]
     fn broken_pictures_are_errors() {

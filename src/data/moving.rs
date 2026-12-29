@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 use windows::Win32::Foundation::{
     ERROR_ALREADY_EXISTS, ERROR_DISK_FULL, ERROR_FILE_EXISTS, ERROR_HANDLE_DISK_FULL,
-    ERROR_NOT_SAME_DEVICE, ERROR_REQUEST_ABORTED, HANDLE, WIN32_ERROR,
+    ERROR_INVALID_FUNCTION, ERROR_NOT_SAME_DEVICE, ERROR_NOT_SUPPORTED, ERROR_REQUEST_ABORTED, HANDLE, WIN32_ERROR,
 };
 use windows::Win32::Storage::FileSystem::*;
 use windows::core::HSTRING;
@@ -30,6 +30,10 @@ pub enum Failure {
     /// Its files changed on the way.
     Changed,
     Full,
+    /// The drive it goes to did not take what was written.
+    Unwritten,
+    /// Its files could not get their names back: the copy is the book now.
+    Stuck,
     /// Called off.
     Stopped,
     Other,
@@ -44,6 +48,8 @@ impl Failure {
             Self::Gone => "元の場所にファイルがありません。",
             Self::Changed => "移動の途中でファイルの中身が変わりました。",
             Self::Full => "移動先の空き容量が足りません。",
+            Self::Unwritten => "移動先のドライブに正しく書き込めませんでした。",
+            Self::Stuck => "元のファイルの名前を戻せなかったため、移動先のコピーを残しました。元の場所にある、名前が「.viewer-part」で終わるファイルは、移動先の本を確かめるまで消さないでください。",
             Self::Stopped => "移動を中止しました。",
             Self::Other => "ほかのアプリで開いているか、移動する権限がない可能性があります。",
         }
@@ -214,17 +220,31 @@ impl Ready {
             if self.pieces.iter().all(|p| names(&part(&p.from)) == names(&p.to)) {
                 return Ok(());
             }
-            for p in &self.pieces {
-                let _ = rename(&part(&p.from), &p.from);
-            }
             Err(Failure::Changed)
         });
         if let Err(e) = aside {
-            self.pieces.iter().for_each(|p| clear(&p.to));
-            return Err(e);
+            return Err(self.take_back(e));
         }
         self.pieces.iter().for_each(|p| clear(&part(&p.from)));
         Ok(())
+    }
+    /// The book stays where it was, for `why`. The copies only go once all of
+    /// it has its own names again: until then they are the one whole book.
+    fn take_back(&self, why: Failure) -> Failure {
+        let there = |p: &Path| p.symlink_metadata().is_ok();
+        let back = |p: &Piece| {
+            let aside = part(&p.from);
+            // Not seen under either name it may be on a drive that is away.
+            if there(&p.from) && !there(&aside) { Ok(()) } else { rename(&aside, &p.from) }
+        };
+        // Each is tried, whatever became of the others.
+        let stuck = self.pieces.iter().filter(|p| insist(|| back(p)).is_err()).count();
+        if stuck > 0 {
+            log::warn!("{stuck} of {} not put back", self.book.display());
+            return Failure::Stuck;
+        }
+        self.pieces.iter().for_each(|p| clear(&p.to));
+        why
     }
 }
 
@@ -391,13 +411,22 @@ fn copy(from: &Path, to: &Path, job: &Job) -> Done<()> {
     // On the disk before what it was made from goes. One that is read-only
     // cannot be asked for that.
     if let Ok(file) = std::fs::OpenOptions::new().write(true).open(to) {
-        let _ = file.sync_all();
+        synced(file.sync_all()).map_err(|e| {
+            log::warn!("writing {}: {e}", to.display());
+            Failure::Unwritten
+        })?
     }
     if let Some(rest) = AS_COPY.get() {
         std::thread::sleep(*rest)
     }
     let len = |p: &Path| std::fs::metadata(p).map(|m| m.len()).ok();
     if len(from) == len(to) { Ok(()) } else { Err(Failure::Changed) }
+}
+/// Whether a file is on its disk, as far as the drive can tell: some shares do
+/// not know the question, which says nothing of the file.
+fn synced(answer: std::io::Result<()>) -> std::io::Result<()> {
+    let unknown = [ERROR_INVALID_FUNCTION, ERROR_NOT_SUPPORTED].map(|e| Some(e.0 as i32));
+    answer.or_else(|e| if unknown.contains(&e.raw_os_error()) { Ok(()) } else { Err(e) })
 }
 /// Copies a folder that holds files alone, as the plan of its book says.
 fn copy_folder(from: &Path, to: &Path, job: &Job) -> Done<()> {
@@ -612,6 +641,33 @@ mod tests {
             assert_eq!(listed(&p.to), Vec::<String>::new());
             assert!(go(&book, &p.to, copy).is_ok());
         }
+    }
+    #[test]
+    fn a_copy_stays_until_the_book_has_its_name_again() {
+        let p = places();
+        let book = p.from.join("本.zip");
+        std::fs::write(&book, "zip").unwrap();
+        let ready = prepare(&book, &p.to, &[], &Job::default()).unwrap();
+        // As it is once the copy is in its place and the book out of the way.
+        std::fs::copy(&book, p.to.join("本.zip")).unwrap();
+        std::fs::rename(&book, part(&book)).unwrap();
+        let held = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ.0)
+            .open(part(&book))
+            .unwrap();
+        assert_eq!(ready.take_back(Failure::Changed), Failure::Stuck);
+        assert_eq!(listed(&p.to), ["本.zip"]);
+        drop(held);
+        assert_eq!(ready.take_back(Failure::Changed), Failure::Changed);
+        assert_eq!((listed(&p.from), listed(&p.to)), (vec!["本.zip".to_owned()], vec![]));
+    }
+    #[test]
+    fn a_write_the_drive_refuses_is_a_failure() {
+        let answer = |code: WIN32_ERROR| synced(Err(std::io::Error::from_raw_os_error(code.0 as i32)));
+        assert!(answer(ERROR_DISK_FULL).is_err());
+        assert!(answer(windows::Win32::Foundation::ERROR_IO_DEVICE).is_err());
+        assert!(answer(ERROR_INVALID_FUNCTION).is_ok() && synced(Ok(())).is_ok());
     }
     #[test]
     fn the_pieces_of_a_split_book_go_together_or_not_at_all() {

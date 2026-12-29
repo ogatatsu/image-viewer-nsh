@@ -150,6 +150,8 @@ pub struct State {
     /// The dialog that asks where books are to go.
     pub picking: Signal<Option<Pick>>,
     pub moving: Signal<Option<Progress>>,
+    /// Books are on their way to the Recycle Bin.
+    pub deleting: Signal<bool>,
     pub notice: Signal<Option<Notice>>,
     /// The dialog that lists what was done to the files.
     pub history_open: Signal<bool>,
@@ -157,8 +159,8 @@ pub struct State {
     pub logged: Signal<u64>,
     /// Whether to close it all the same is being asked.
     pub asked: Signal<bool>,
-    /// The window goes as soon as the move is called off.
-    closing: Signal<bool>,
+    /// The window goes as soon as the move is called off, or the deletion done.
+    pub closing: Signal<bool>,
     /// Whether the window fills the screen, once there is one.
     pub window_full: Signal<Option<Memo<bool>>>,
     /// The window's mode when it was last not in full screen.
@@ -357,6 +359,7 @@ impl State {
             busy: signal(false),
             picking: signal_with(None, SignalEquals::Never),
             moving: signal(None),
+            deleting: signal(false),
             notice: signal_with(None, SignalEquals::Never),
             history_open: signal(false),
             logged: signal(0),
@@ -422,6 +425,11 @@ impl State {
                     s.missing.set(scan.missing);
                     s.items.set(Rc::new(scan.items));
                 });
+                // What could not be read may be by now, though the books are
+                // the same ones.
+                if s.covers.with_untracked(|c| c.values().any(|made| !made)) {
+                    s.fill_covers()
+                }
             }
         });
         // Here rather than where it was asked for: the button that asks goes
@@ -454,13 +462,15 @@ impl State {
         });
         // Thumbnails of everything, behind those in view.
         effect(move || {
-            let items = s.items.get();
-            untracked(|| {
-                let rest = items.iter().map(|i| s.request(i)).collect();
-                s.kept.with(|k| k.thumbs.fill(rest))
-            })
+            s.items.get();
+            untracked(|| s.fill_covers())
         });
         s
+    }
+    /// Asks for the thumbnails of all books; those there are stay.
+    fn fill_covers(self) {
+        let rest = self.items.with_untracked(|i| i.iter().map(|i| self.request(i)).collect());
+        self.kept.with(|k| k.thumbs.fill(rest))
     }
 
     pub fn full(self) -> bool {
@@ -760,7 +770,10 @@ impl State {
             t.iter().filter(|t| books.iter().any(|b| same(&b.path, &t.path))).cloned().collect()
         });
         let active = self.active.get_untracked();
-        batch(|| open.iter().for_each(|t| self.take_away(t.id)));
+        batch(|| {
+            self.deleting.set(true);
+            open.iter().for_each(|t| self.take_away(t.id))
+        });
         let done = blocking(move || trash::recycle(plans)).await;
         let done = done.unwrap_or_else(|_| vec![Err(Failure::Other); books.len()]);
         let entries = books.iter().zip(&done).map(|(b, d)| Entry {
@@ -789,6 +802,11 @@ impl State {
             }
         });
         self.rescan();
+        // The window stays to tell of what did not go.
+        if !failed.is_empty() {
+            self.closing.set(false)
+        }
+        self.deleting.set(false);
         if !failed.is_empty() {
             let names = listed(failed.iter().map(|(b, _)| b.name.as_str()), NAMED);
             let why: Vec<_> = [Failure::NoBin, Failure::Away, Failure::Changed, Failure::Other]
@@ -858,6 +876,15 @@ impl State {
         while self.moving.with_untracked(|m| m.is_some()) {
             timer(Duration::from_millis(20)).await
         }
+    }
+    /// Lets the deletion under way end, as the app is to: whether it still is
+    /// then, as nothing is left to tell.
+    pub async fn delete_to_close(self) -> bool {
+        self.closing.set(true);
+        while self.deleting.get_untracked() {
+            timer(Duration::from_millis(20)).await
+        }
+        self.closing.get_untracked()
     }
     async fn carry(self, Move { books, from, undo }: Move) {
         let job = self.kept.with(|k| k.job.clone());
