@@ -30,7 +30,7 @@ use std::path::{Path, PathBuf};
 use std::cell::Cell;
 use std::rc::Rc;
 use std::time::Duration;
-use ui::{Command, Glyph, Tool, size};
+use ui::{Command, Face, Glyph, Tool, size};
 
 #[native_module("image-viewer-nsh/native")]
 fn native(registry: &mut Registry) {
@@ -56,7 +56,7 @@ pub fn App() -> impl IntoElement {
     s.take(given(&launch()), false);
     let open = signal(true);
     let moving = computed(move || s.moving.with(|m| m.is_some()));
-    let at_work = computed(move || moving.get() || s.deleting.get());
+    let at_work = computed(move || moving.get() || s.deleting.get() > 0);
     let asked = s.asked;
     spawn(async move {
         loop {
@@ -267,6 +267,9 @@ fn content(s: State) -> impl IntoElement {
             dragged.set(false);
             s.take(dropped(&e.uris), s.active.get_untracked().is_none())
         })
+        // First for the keyboard and a screen reader, as it is on the screen,
+        // though it lies over the books.
+        .child(reader::keyed_bar(s, Edge::Top, strip(s)).z_index(1))
         .child(
             view()
                 .absolute()
@@ -283,7 +286,6 @@ fn content(s: State) -> impl IntoElement {
             |t: &Tab| t.id,
             move |t, _| reader::book_view(s, t.get_untracked()),
         ))
-        .child(reader::keyed_bar(s, Edge::Top, strip(s)))
         .child(files::cards(s))
         .child(ui::drop_wash(move || dragged.get(), move || invite.get().into()))
         .child(when(s.keys_open, move || {
@@ -384,11 +386,18 @@ fn strip(s: State) -> View {
     };
     let shelf = move |h: Shelf| {
         let name = computed(move || h.name());
+        let face = Face {
+            glyph: Glyph::Shelf,
+            name: Rc::new(move || name.get().into()),
+            place: Rc::new(move || h.whereabouts().into()),
+            alike: Rc::new(move || {
+                s.shelves.with(|all| all.iter().any(|o| o.id != h.id && o.name() == name.get()))
+            }),
+        };
         dynamic(move || {
             let close = (!alone.get()).then(|| Rc::new(move || s.close_shelf(h.id)) as Rc<dyn Fn()>);
             let tab = ui::strip_tab(
-                Glyph::Shelf,
-                name.get(),
+                face.clone(),
                 move || h.showing(),
                 move || s.show_shelf(h.id),
                 close.clone(),
@@ -400,16 +409,32 @@ fn strip(s: State) -> View {
     };
     let book = move |t: Tab| {
         let close: Rc<dyn Fn()> = Rc::new(move || s.close(t.id));
+        let (path, name) = (t.path.clone(), t.name.clone());
+        let place: SharedString =
+            path.parent().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default().into();
+        let face = Face {
+            glyph: Glyph::Book,
+            name: Rc::new(move || t.name.clone().into()),
+            place: Rc::new(move || place.clone()),
+            alike: Rc::new(move || {
+                s.tabs.with(|all| all.iter().any(|o| o.id != t.id && o.name == name))
+            }),
+        };
         let tab = ui::strip_tab(
-            Glyph::Book,
-            t.name,
+            face,
             move || s.active.get() == Some(t.id),
             move || s.active.set(Some(t.id)),
             Some(close.clone()),
             move || s.key_names(Action::CloseTab),
             move || each_width.get(),
         );
-        ui::with_menu(tab, commands(Some(close)))
+        let there = path.clone();
+        let mut commands = commands(Some(close));
+        commands.extend([
+            Command::new("エクスプローラーで表示", move || s.reveal(there.clone())).apart(),
+            reader::move_command(s, path),
+        ]);
+        ui::with_menu(tab, commands)
     };
     view()
         .absolute()

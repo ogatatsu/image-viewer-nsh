@@ -69,15 +69,27 @@ impl Shelf {
     pub fn showing(self) -> bool {
         self.state.active.get().is_none() && self.state.shelf.get() == self.id
     }
-    /// What its tab says: a shelf by itself needs no telling apart.
+    /// What its tab says, a search first: a shelf by itself needs no telling
+    /// apart.
     pub fn name(self) -> String {
         if self.state.shelves.with(|s| s.len() < 2) {
             return "本棚".into();
         }
-        self.place.with(|p| match p {
+        let place = self.place.with(|p| match p {
             Place::All => "本棚".into(),
             Place::Favorites => "お気に入り".into(),
             Place::Folder(f) => library::name(f),
+        });
+        self.query.with(|q| match q.trim() {
+            "" => place,
+            q => format!("{q} - {place}"),
+        })
+    }
+    /// Where the folder it shows is.
+    pub fn whereabouts(self) -> String {
+        self.place.with(|p| match p {
+            Place::Folder(f) => f.to_string_lossy().into_owned(),
+            _ => String::new(),
         })
     }
     /// Orders this shelf, and those opened from now on.

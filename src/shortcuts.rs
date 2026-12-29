@@ -46,12 +46,8 @@ pub fn dialog(s: State) -> impl IntoElement {
                 .children((!detail.is_empty()).then(|| ui::caption(detail).pb_1()))
                 .children(rows.map(move |a| row(e, a)))
         })),
-        view()
-            .flex_row()
-            .items_center()
-            .px(px(ui::size::INSET))
-            .py_1()
-            .child(ui::plain_button("すべて初期設定に戻す…", changed, move || {
+        ui::bar()
+            .child(ui::text_button("すべて初期設定に戻す…", None, false, move || {
                 spawn(async move {
                     let answer = nsh_base::alert_dialog()
                         .title("すべてのショートカットを初期設定に戻しますか？")
@@ -66,9 +62,9 @@ pub fn dialog(s: State) -> impl IntoElement {
                         s.change_keys(|k| k.clear())
                     }
                 });
-            }))
+            }).disabled(move || !changed()))
             .child(view().flex_1())
-            .child(ui::text_button("閉じる", None, true, close)),
+            .child(ui::text_button("閉じる", None, false, close)),
     )
 }
 
@@ -147,7 +143,7 @@ fn row(e: Editor, action: Action) -> View {
         Some(match note {
             Note::Says(text) => alert(text),
             Note::Taken(key, users) => {
-                let names: Vec<_> = users.iter().map(|a| format!("「{}」", a.name())).collect();
+                let names: Vec<_> = users.iter().map(|a| a.quoted()).collect();
                 let text = format!("{} は{}で使われています。", keys::label(key), names.join("と"));
                 alert(text)
                     .child(ui::text_button("置き換える", None, false, move || {
@@ -187,9 +183,9 @@ fn row(e: Editor, action: Action) -> View {
                                 let taken = keys::reset(k, action);
                                 if let Some((key, user)) = taken.first() {
                                     let why = format!(
-                                        "{} は「{}」で使われているため、戻していません。",
+                                        "{} は{}で使われているため、戻していません。",
                                         keys::label(*key),
-                                        user.name()
+                                        user.quoted()
                                     );
                                     e.note.set(Some((action, Note::Says(why))))
                                 }

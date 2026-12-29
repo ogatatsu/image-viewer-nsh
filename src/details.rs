@@ -105,7 +105,7 @@ pub fn details(h: Shelf) -> View {
                                 Tool::new("エクスプローラーで表示", Glyph::Folder),
                                 move || {
                                     if let Some(path) = path() {
-                                        drop(reveal_path(path))
+                                        s.reveal(path)
                                     }
                                 },
                             )),

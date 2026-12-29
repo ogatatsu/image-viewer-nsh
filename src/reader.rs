@@ -8,7 +8,7 @@ use crate::data::loader::{self, News, Want};
 use crate::data::spread::{Place, Size as PageSize, Spread, pair, place};
 use crate::keys::Action;
 use crate::state::{Edge, State, Tab};
-use crate::ui::{self, Glyph, Tool, size};
+use crate::ui::{self, Command, Glyph, Tool, size};
 use nsh_core::element::desktop::current_window;
 use nsh_core::element::{ImageSrc, Stored};
 use nsh_core::prelude::*;
@@ -449,7 +449,14 @@ pub fn book_view(state: State, tab: Tab) -> View {
         .style_when(move || !r.active.get(), |s| s.hidden())
         .role(AccessibilityRole::TabPanel)
         .label(r.tab.with(|t| t.name.clone()))
-        .child(stage(r).absolute().left(px(0.)).right(px(0.)).top(room).bottom(below))
+        .child(
+            ui::with_menu(stage(r).size_full(), commands(r))
+                .absolute()
+                .left(px(0.))
+                .right(px(0.))
+                .top(room)
+                .bottom(below),
+        )
         .child(
             keyed_bar(state, Edge::Bottom, controls(r))
                 // Nothing to turn in a book that did not open.
@@ -465,6 +472,32 @@ pub fn book_view(state: State, tab: Tab) -> View {
         )
 }
 
+/// What the menu on the pages does: what the one on the shelf does to a book.
+fn commands(r: Reader) -> Vec<Command> {
+    let s = r.state;
+    let path = move || r.tab.with(|t| t.path.clone());
+    let on_shelf = move || r.shelved.with(|b| b.is_some());
+    let favorite = move || r.shelved.with(|b| b.as_ref().is_some_and(|b| s.is_favorite(b)));
+    vec![
+        Command::new("標準のアプリで開く", move || s.open_outside(path())),
+        Command::new("エクスプローラーで表示", move || s.reveal(path())),
+        Command::named(move || ui::favorite_label(favorite()).into(), move || r.flip_favorite())
+            .keys(move || s.key_name(Action::BookFavorite))
+            .apart()
+            .shown(on_shelf),
+        move_command(s, path()).apart(),
+        Command::new("削除…", move || r.delete())
+            .keys(move || s.key_name(Action::BookDelete))
+            .enabled(move || !s.busy.get()),
+    ]
+}
+/// Takes an open book to another folder, if it is one of the shelf.
+pub fn move_command(s: State, path: std::path::PathBuf) -> Command {
+    let there = path.clone();
+    Command::new("別のフォルダへ移動…", move || s.pick_one(&path))
+        .enabled(move || !s.busy.get())
+        .shown(move || s.on_shelf(&there).is_some())
+}
 /// The pages, and what a pointer on them does.
 fn stage(r: Reader) -> View {
     let layout = move |b: &Bounds<Points>| {
@@ -655,7 +688,11 @@ fn message(r: Reader) -> Option<AnyElement> {
         Phase::Failed(e) => {
             let id = r.tab.with(|t| t.id);
             let close = ui::text_button("タブを閉じる", None, false, move || r.state.close(id));
-            let mut actions = vec![close.into_element()];
+            let path = r.tab.with(|t| t.path.clone());
+            let reveal = ui::text_button("エクスプローラーで表示", None, false, move || {
+                r.state.reveal(path.clone())
+            });
+            let mut actions = vec![close.into_element(), reveal.into_element()];
             if e != loader::NOTHING {
                 let delete = ui::danger_button("ファイルを削除…", || true, move || r.delete());
                 actions.push(delete.into_element())

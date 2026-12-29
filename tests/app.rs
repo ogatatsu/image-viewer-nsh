@@ -212,6 +212,8 @@ fn a_closed_shelf_comes_back_with_its_search() -> Test {
     app.wait_for("label:タブを閉じる >> nth=1")?;
     app.type_text("label:タイトルで検索", "10")?;
     app.wait_for_gone("label:本 2", gone)?;
+    // The other is told apart by what it searches for.
+    app.wait_for("label:10 - 本棚")?;
     app.press_key("ctrl+w")?;
     app.wait_for("label:本 2")?;
     // From the menu of the one shelf left.
@@ -307,6 +309,10 @@ fn a_broken_book_says_so_and_closes() -> Test {
     app.wait_for("この本を開けません")?;
     // In words of its own, not the library's.
     app.wait_for("ファイルが壊れているか、移動された可能性があります。")?;
+    app.press("text:エクスプローラーで表示")?;
+    app.wait(Duration::from_millis(200))?;
+    let asked = nsh_core::file_dialog::FileRequest::RevealPath(library.path().join("壊れた本.zip"));
+    assert!(app.screen().file_requests().contains(&asked));
     app.press("text:タブを閉じる")?;
     app.wait_for("label:本 2")
 }
@@ -985,6 +991,38 @@ fn a_folder_that_cannot_be_reached_says_so_until_it_is_back() -> Test {
     app.wait_for("label:本 1")
 }
 #[test]
+fn a_folder_that_is_gone_can_be_let_go_where_it_says_so() -> Test {
+    let dir = tempfile::tempdir().unwrap();
+    let (gone, kept) = (dir.path().join("消えた"), dir.path().join("残る"));
+    std::fs::create_dir(&gone).unwrap();
+    zip(&kept.join("本 1.zip"), &[(70, 100)]);
+    let mut app = shelf_of(&gone, "本がありません")?;
+    app.on_open_dialog(vec![kept])?;
+    app.press("フォルダを登録…")?;
+    app.wait_for("label:本 1")?;
+    std::fs::remove_dir(&gone).unwrap();
+    app.press("label:再読み込み")?;
+    app.wait_for("未接続")?;
+    app.press("label:消えた")?;
+    app.wait_for("フォルダに接続できません")?;
+    app.press("text:登録を解除")?;
+    app.wait_for("label:本 1")?;
+    app.wait_for_gone("label:消えた", Duration::from_secs(5))
+}
+#[test]
+fn tab_goes_from_the_strip_to_the_shelf_under_it() -> Test {
+    let library = library();
+    let mut app = shelf(&library)?;
+    app.press("label:ショートカットの設定…")?;
+    app.press_key("escape")?;
+    app.wait(Duration::from_millis(200))?;
+    // Back from the covers past the bar and the sidebar is the strip's last.
+    app.press("label:すべて")?;
+    app.press_key("shift+tab")?;
+    app.press_key("enter")?;
+    app.wait_for("キーボードショートカット")
+}
+#[test]
 fn choosing_by_keyboard_goes_on_in_the_covers() -> Test {
     let library = library();
     let mut app = shelf(&library)?;
@@ -1584,6 +1622,65 @@ fn a_book_moves_with_its_tab_and_its_star_and_comes_back() -> Test {
     app.wait_for("履歴はまだありません")
 }
 #[test]
+fn a_book_being_read_moves_from_the_menu_on_its_pages() -> Test {
+    let (dir, mut app) = two_folders(|_| {})?;
+    open(&mut app, "label:3二")?;
+    app.wait_for("1 / 3")?;
+    app.right_click("label:1 ページ")?;
+    app.wait_for("エクスプローラーで表示")?;
+    // The keys are the menu's while it is open.
+    app.press_key("down")?;
+    app.press_key("escape")?;
+    app.wait_for_gone("エクスプローラーで表示", SOON)?;
+    app.wait_for("1 / 3")?;
+    app.right_click("label:1 ページ")?;
+    app.press("別のフォルダへ移動…")?;
+    app.wait_for("「3二」の移動先")?;
+    app.press("id:dialog >> label:乙")?;
+    app.wait_for("「3二」を「乙」へ移動しました")?;
+    assert!(dir.path().join("乙/3二.zip").exists());
+    app.wait_for("1 / 3")?;
+    // From the tab too, which the keyboard reaches.
+    app.right_click("id:tabs >> label:3二")?;
+    app.press("別のフォルダへ移動…")?;
+    app.wait_for("「3二」の移動先")
+}
+#[test]
+fn the_tip_of_a_tab_says_where_the_book_is() -> Test {
+    let (dir, mut app) = two_folders(|other| zip(&other.join("2一.zip"), &[(70, 100)]))?;
+    app.press("乙")?;
+    app.wait_for_gone("label:3二", SOON)?;
+    open(&mut app, "label:2一")?;
+    app.wait_for("1 / 1")?;
+    app.hover("id:tabs >> label:2一")?;
+    app.wait_for(&format!("2一\n{}", dir.path().join("乙").display()))
+}
+#[test]
+fn a_book_of_no_registered_folder_is_not_offered_to_move() -> Test {
+    let (library, other) = (library(), tempfile::tempdir().unwrap());
+    zip(&other.path().join("外.zip"), &[(70, 100)]);
+    let mut app = shelf(&library)?;
+    app.on_open_dialog(vec![other.path().join("外.zip")])?;
+    app.press_key("ctrl+o")?;
+    app.wait_for("1 / 1")?;
+    app.right_click("label:1 ページ")?;
+    app.wait_for("エクスプローラーで表示")?;
+    assert!(!app.screen().matches("別のフォルダへ移動…")?);
+    // Gone meanwhile: the folder it was in shows instead.
+    std::fs::rename(other.path().join("外.zip"), other.path().join("別.zip")).ok();
+    let gone = !other.path().join("外.zip").exists();
+    app.press("エクスプローラーで表示")?;
+    app.wait(Duration::from_millis(200))?;
+    use nsh_core::file_dialog::FileRequest;
+    let asked = if gone {
+        FileRequest::OpenPath(other.path().to_owned())
+    } else {
+        FileRequest::RevealPath(other.path().join("外.zip"))
+    };
+    assert!(app.screen().file_requests().contains(&asked));
+    Ok(())
+}
+#[test]
 fn chosen_books_move_and_those_that_cannot_stay_chosen() -> Test {
     let (dir, mut app) = two_folders(|other| zip(&other.join("4三.ZIP"), &[(70, 100)]))?;
     // A folder with more than pictures in it.
@@ -1668,8 +1765,10 @@ fn closing_on_a_deletion() -> Result<(tempfile::TempDir, std::fs::File, Headless
     let held = std::fs::OpenOptions::new().read(true).share_mode(1).open(&book).unwrap();
     app.press_key("delete")?;
     answer(&mut app, "「使用中」を削除しますか？", "ごみ箱へ移す")?;
+    // It takes a while, which is told before the window has to wait for it.
+    app.wait_for("1冊をごみ箱へ移しています。")?;
     app.press_window_close("main")?;
-    app.wait_for("ごみ箱へ移しています。終わると閉じます。")?;
+    app.wait_for("1冊をごみ箱へ移しています。終わると閉じます。")?;
     assert_eq!(app.window_ids()?.len(), 1);
     Ok((library, held, app))
 }

@@ -103,7 +103,7 @@ fn sidebar(h: Shelf) -> View {
         let shown = folder.clone();
         let path: SharedString = folder.to_string_lossy().into_owned().into();
         commands.extend([
-            Command::new("エクスプローラーで開く", move || drop(reveal_path(shown.clone()))),
+            Command::new("エクスプローラーで開く", move || s.reveal(shown.clone())),
             Command::new("登録を解除", move || s.remove_folder(&folder)).apart(),
         ]);
         ui::with_menu(row.tooltip(ui::tip(move || path.clone())), commands)
@@ -612,6 +612,24 @@ fn nothing(h: Shelf) -> impl IntoElement {
                 ],
             )
         } else if unplugged(h) {
+            let folder = h.place.with(|p| match p {
+                Place::Folder(f) => Some(f.clone()),
+                _ => None,
+            });
+            let mut about = String::from("ドライブが接続されていないか、フォルダが移動された可能性があります。接続してから、もう一度読み込んでください。");
+            if folder.is_some() {
+                about += "もう使わないフォルダは、登録を解除できます。"
+            }
+            let again = ui::text_button("再読み込み", Some(Glyph::Refresh), false, move || s.rescan());
+            let mut actions = vec![again.into_element()];
+            actions.extend(folder.map(|folder| {
+                ui::text_button("登録を解除", None, false, move || {
+                    s.remove_folder(&folder);
+                    // The button goes with the focus it had.
+                    h.back.update(|n| *n += 1)
+                })
+                .into_element()
+            }));
             ui::empty(
                 Glyph::Alert,
                 if h.place.with(|p| *p == Place::Favorites) {
@@ -619,11 +637,8 @@ fn nothing(h: Shelf) -> impl IntoElement {
                 } else {
                     "フォルダに接続できません"
                 },
-                "ドライブが接続されていないか、フォルダが移動された可能性があります。接続してから、もう一度読み込んでください。",
-                vec![
-                    ui::text_button("再読み込み", Some(Glyph::Refresh), false, move || s.rescan())
-                        .into_element(),
-                ],
+                about,
+                actions,
             )
         } else if h.place.with(|p| *p == Place::Favorites) {
             ui::empty(
@@ -771,7 +786,7 @@ fn cell(
             }),
             Command::new("エクスプローラーで表示", move || {
                 if let Some(path) = path() {
-                    drop(reveal_path(path))
+                    s.reveal(path)
                 }
             }),
             Command::named(

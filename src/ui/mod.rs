@@ -62,6 +62,8 @@ pub mod size {
     pub const COVER: f32 = 148.;
     pub const COVER_RATIO: f32 = 1.42;
     pub const CELL_GAP: f32 = 16.;
+    /// Around the slider's thumb, while the pointer is on it.
+    pub const HALO: f32 = 5.;
     /// The mark of a chosen cover, and the line around it.
     pub const CHOICE: f32 = 24.;
     pub const MARK: f32 = 2.;
@@ -589,7 +591,12 @@ pub fn page_slider(
                 .w_full()
                 .track_style(|s| s.h(px(CONTROL)).justify_center())
                 .indicator_style(|s| {
-                    s.h(px(4.)).rounded_full().bg(|| theme().foreground.opacity(0.18))
+                    s.h(px(4.))
+                        .rounded_full()
+                        .transition_colors()
+                        .duration(motion(FAST))
+                        .bg(|| theme().foreground.opacity(0.18))
+                        .group_hover(|s| s.bg(|| theme().foreground.opacity(0.3)))
                 })
                 .range_style(|s| s.rounded_full().bg(|| theme().primary))
                 .thumb_style(|s| {
@@ -599,13 +606,24 @@ pub fn page_slider(
                         .border(px(2.))
                         .border_color(|| theme().primary)
                 })
-                // The thumb's own style has no word for the keyboard's focus.
+                // The thumb's own style has no word for its states.
                 .render_thumb(|_| {
                     view()
                         .absolute()
                         .inset_0()
                         .rounded_full()
                         .group_focus_visible(|s| ring(s).outline_offset(px(3.)))
+                        .child(
+                            view()
+                                .absolute()
+                                .inset(px(-HALO))
+                                .rounded_full()
+                                .bg(clear)
+                                .transition_colors()
+                                .duration(motion(FAST))
+                                .group_hover(|s| s.bg(|| theme().foreground.opacity(0.1)))
+                                .group_active(|s| s.bg(|| theme().foreground.opacity(0.2))),
+                        )
                 }),
         )
 }
@@ -705,6 +723,8 @@ pub struct Command {
     /// Apart from the commands before it.
     pub apart: bool,
     pub enabled: Rc<dyn Fn() -> bool>,
+    /// Whether it is there at all.
+    pub shown: Rc<dyn Fn() -> bool>,
     pub run: Rc<dyn Fn()>,
 }
 impl Command {
@@ -718,6 +738,7 @@ impl Command {
             keys: Rc::new(SharedString::default),
             apart: false,
             enabled: Rc::new(|| true),
+            shown: Rc::new(|| true),
             run: Rc::new(run),
         }
     }
@@ -726,6 +747,9 @@ impl Command {
     }
     pub fn enabled(self, enabled: impl Fn() -> bool + 'static) -> Self {
         Self { enabled: Rc::new(enabled), ..self }
+    }
+    pub fn shown(self, shown: impl Fn() -> bool + 'static) -> Self {
+        Self { shown: Rc::new(shown), ..self }
     }
     pub fn apart(self) -> Self {
         Self { apart: true, ..self }
@@ -738,11 +762,15 @@ pub fn with_menu(trigger: impl IntoElement, commands: Vec<Command>) -> ContextMe
         .trigger(trigger);
     for c in commands {
         if c.apart {
-            menu = menu.child(menu_separator().h(px(1.)).my_1().bg(|| theme().border));
+            let shown = c.shown.clone();
+            let line = || menu_separator().h(px(1.)).my_1().bg(|| theme().border);
+            menu = menu.child(when(move || shown(), line));
         }
+        let shown = c.shown;
         let (run, label, keys, enabled) = (c.run, c.label, c.keys, c.enabled);
-        let (named, held) = (label.clone(), keys.clone());
-        menu = menu.child(
+        let item = move || {
+            let (run, label, keys, enabled) = (run.clone(), label.clone(), keys.clone(), enabled.clone());
+            let (named, held) = (label.clone(), keys.clone());
             menu_item()
                 .disabled(move || !enabled())
                 .disabled_style(|s| s.opacity(0.5))
@@ -762,8 +790,9 @@ pub fn with_menu(trigger: impl IntoElement, commands: Vec<Command>) -> ContextMe
                         .gap_6()
                         .child(body(move || label()).flex_1())
                         .child(caption(move || keys())),
-                ),
-        );
+                )
+        };
+        menu = menu.child(when(move || shown(), item));
     }
     menu
 }
@@ -923,12 +952,12 @@ fn framed(
         )
 }
 
-/// Where cards show over the window, clear of the reader's bar.
-pub fn corner() -> View {
+/// Where cards show over the window, clear of the bar a book has there.
+pub fn corner(over_bar: impl Fn() -> bool + 'static) -> View {
     view()
         .absolute()
         .right(px(INSET))
-        .bottom(px(BAR + INSET))
+        .bottom(move || px(if over_bar() { BAR + INSET } else { INSET }))
         .w(px(CARD))
         .pointer_events(nsh_core::PointerEvents::BoxNone)
         .gap_2()
@@ -1236,26 +1265,41 @@ fn choice(chosen: Rc<dyn Fn() -> Option<bool>>) -> View {
         )
 }
 
+/// What tells a tab from the others.
+#[derive(Clone)]
+pub struct Face {
+    pub glyph: Glyph,
+    pub name: Rc<dyn Fn() -> SharedString>,
+    /// The folder it is about, for the tip; may be empty.
+    pub place: Rc<dyn Fn() -> SharedString>,
+    /// Another has the same name: the place is read out too.
+    pub alike: Rc<dyn Fn() -> bool>,
+}
 /// A tab of the strip. It takes the strip's whole height, so that the pointer
 /// finds it at the very top of the screen; what is drawn is inside. `close` is
 /// `None` for one that stays. The strip says how wide it is.
 pub fn strip_tab(
-    glyph: Glyph,
-    name: String,
+    face: Face,
     selected: impl Fn() -> bool + Copy + 'static,
     press: impl Fn() + 'static,
     close: Option<Rc<dyn Fn()>>,
     close_keys: impl Fn() -> SharedString + 'static,
     width: impl Fn() -> f32 + Clone + 'static,
 ) -> impl IntoElement {
-    let tipped: SharedString = name.clone().into();
-    let shown = tipped.clone();
+    let Face { glyph, name, place, alike } = face;
+    let (shown, tipped, at) = (name.clone(), name.clone(), place.clone());
+    let tipped = move || -> SharedString {
+        let (name, at) = (tipped(), at());
+        if at.is_empty() { name } else { format!("{name}\n{at}").into() }
+    };
     let fixed = close.is_none();
     let room = width.clone();
     let middle = close.clone();
     let spoken = move || -> SharedString {
-        let keys = close_keys();
-        if fixed || keys.is_empty() { "".into() } else { format!("{keys} で閉じます").into() }
+        let (keys, at) = (close_keys(), if alike() { place() } else { "".into() });
+        let keys = if fixed || keys.is_empty() { String::new() } else { format!("{keys} で閉じます") };
+        let gap = if at.is_empty() || keys.is_empty() { "" } else { "、" };
+        format!("{at}{gap}{keys}").into()
     };
     let pill = view()
         .w_full()
@@ -1276,13 +1320,13 @@ pub fn strip_tab(
         .group_active(|s| s.bg(pressed_bg))
         .group_focus_visible(ring)
         .child(quiet_icon(glyph))
-        .child(name_text(move || shown.clone(), move || room() - TAB_REST, 1).flex_1().min_w_0());
+        .child(name_text(move || shown(), move || room() - TAB_REST, 1).flex_1().min_w_0());
     let t = nsh_base::tab()
         .selected(selected)
         .group()
-        .accessibility_label(name)
+        .accessibility_label(move || name())
         .accessibility_description(spoken)
-        .tooltip(tip(move || tipped.clone()))
+        .tooltip(tip(tipped))
         .on_press(move |_: &()| press())
         .on_mouse_up(move |e: &MouseEvent| {
             if let (Some(nsh_core::MouseButton::Middle), Some(close)) = (e.button, &middle) {
@@ -1324,6 +1368,8 @@ pub fn drop_wash(
     view()
         .absolute()
         .inset_0()
+        // Over the strip of tabs too.
+        .z_index(1)
         .pointer_events(nsh_core::PointerEvents::None)
         .items_center()
         .justify_center()

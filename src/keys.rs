@@ -73,6 +73,20 @@ actions! {
     BookDelete "book-delete" Reader "ファイルを削除" ["delete"];
 }
 
+impl Action {
+    /// Its name in a sentence, with where it works if another command has the
+    /// same one there.
+    pub fn quoted(self) -> String {
+        let shared = Action::ALL.iter().any(|a| *a != self && a.name() == self.name());
+        let place = match self.area() {
+            Area::Shelf if shared => "本棚の",
+            Area::Reader if shared => "読んでいるときの",
+            _ => "",
+        };
+        format!("{place}「{}」", self.name())
+    }
+}
+
 fn parse(key: &str) -> Option<Keystroke> {
     Keystroke::parse(key, Os::Windows).ok()
 }
@@ -288,6 +302,13 @@ mod tests {
         ids.sort();
         ids.dedup();
         assert_eq!(ids.len(), Action::ALL.len());
+    }
+    #[test]
+    fn commands_of_one_name_say_where_they_work() {
+        let all: std::collections::HashSet<_> = Action::ALL.iter().map(|a| a.quoted()).collect();
+        assert_eq!(all.len(), Action::ALL.len());
+        assert_eq!(Action::ShelfDelete.quoted(), "本棚の「ファイルを削除」");
+        assert_eq!(Action::Double.quoted(), "「見開き / 単ページ」");
     }
     #[test]
     fn a_key_given_leaves_the_command_that_had_it() {

@@ -69,10 +69,14 @@ struct Kept {
     moves: async_channel::Sender<Move>,
     /// The move under way, to call it off.
     job: Arc<Job>,
-    /// Books to open in another app.
-    outside: async_channel::Sender<PathBuf>,
+    /// Books to open in another app, and those to show in Explorer.
+    outside: async_channel::Sender<Outside>,
     /// Where a run without a data directory (a test) keeps its files.
     _temp: Option<tempfile::TempDir>,
+}
+enum Outside {
+    Open(PathBuf),
+    Reveal(PathBuf),
 }
 /// Books to take elsewhere.
 struct Move {
@@ -150,8 +154,8 @@ pub struct State {
     /// The dialog that asks where books are to go.
     pub picking: Signal<Option<Pick>>,
     pub moving: Signal<Option<Progress>>,
-    /// Books are on their way to the Recycle Bin.
-    pub deleting: Signal<bool>,
+    /// How many books are on their way to the Recycle Bin.
+    pub deleting: Signal<usize>,
     pub notice: Signal<Option<Notice>>,
     /// The dialog that lists what was done to the files.
     pub history_open: Signal<bool>,
@@ -329,7 +333,7 @@ impl State {
         let (covers_in, covers_out) = async_channel::unbounded();
         let (save, saves) = async_channel::unbounded();
         let (scans, scanned) = async_channel::unbounded::<Scan>();
-        let (outside, to_open) = async_channel::unbounded::<PathBuf>();
+        let (outside, to_open) = async_channel::unbounded::<Outside>();
         let (moves, to_move) = async_channel::unbounded::<Move>();
         let (deletes, to_delete) = async_channel::unbounded::<(Vec<Item>, Option<u64>)>();
         // Earlier versions kept how far a book was read: that is not to stay.
@@ -359,7 +363,7 @@ impl State {
             busy: signal(false),
             picking: signal_with(None, SignalEquals::Never),
             moving: signal(None),
-            deleting: signal(false),
+            deleting: signal(0),
             notice: signal_with(None, SignalEquals::Never),
             history_open: signal(false),
             logged: signal(0),
@@ -448,12 +452,22 @@ impl State {
         });
         // Here for the same reason: a menu's tasks end as it closes.
         spawn(async move {
-            while let Ok(path) = to_open.recv().await {
-                let Err(e) = open_path(path.clone()).await else { continue };
+            while let Ok(what) = to_open.recv().await {
+                let (path, went, title, about) = match what {
+                    Outside::Open(path) => {
+                        let went = open_path(path.clone()).await;
+                        (path, went, "を標準のアプリで開けませんでした", "この種類のファイルを開くアプリが決まっていないか、ファイルが移動された可能性があります。")
+                    }
+                    Outside::Reveal(path) => {
+                        let went = show_place(path.clone()).await;
+                        (path, went, "の場所を表示できませんでした", "ドライブが接続されていないか、フォルダが移動された可能性があります。")
+                    }
+                };
+                let Err(e) = went else { continue };
                 log::warn!("{}: {e}", path.display());
                 let _ = nsh_base::alert_dialog()
-                    .title(format!("「{}」を標準のアプリで開けませんでした", library::name(&path)))
-                    .description("この種類のファイルを開くアプリが決まっていないか、ファイルが移動された可能性があります。")
+                    .title(format!("「{}」{title}", library::name(&path)))
+                    .description(about)
                     .cancel("ok", "閉じる")
                     .close_on_escape(true)
                     .show()
@@ -771,7 +785,7 @@ impl State {
         });
         let active = self.active.get_untracked();
         batch(|| {
-            self.deleting.set(true);
+            self.deleting.set(books.len());
             open.iter().for_each(|t| self.take_away(t.id))
         });
         let done = blocking(move || trash::recycle(plans)).await;
@@ -806,7 +820,7 @@ impl State {
         if !failed.is_empty() {
             self.closing.set(false)
         }
-        self.deleting.set(false);
+        self.deleting.set(0);
         if !failed.is_empty() {
             let names = listed(failed.iter().map(|(b, _)| b.name.as_str()), NAMED);
             let why: Vec<_> = [Failure::NoBin, Failure::Away, Failure::Changed, Failure::Other]
@@ -832,6 +846,14 @@ impl State {
         if !books.is_empty() && !self.busy.get_untracked() {
             self.picking.set(Some(Pick { books: Rc::new(books), from }))
         }
+    }
+    /// The same for one book of the shelf, by its path.
+    pub fn pick_one(self, path: &Path) {
+        let item = untracked(|| {
+            let path = self.on_shelf(path)?;
+            self.items.with(|items| items.iter().find(|i| i.path == path).cloned())
+        });
+        self.pick(item.into_iter().collect(), None)
     }
     /// Takes the books being asked about to a registered folder.
     pub fn move_to(self, folder: &Path) {
@@ -881,7 +903,7 @@ impl State {
     /// then, as nothing is left to tell.
     pub async fn delete_to_close(self) -> bool {
         self.closing.set(true);
-        while self.deleting.get_untracked() {
+        while self.deleting.get_untracked() > 0 {
             timer(Duration::from_millis(20)).await
         }
         self.closing.get_untracked()
@@ -1103,7 +1125,13 @@ impl State {
     /// of pictures in Explorer.
     pub fn open_outside(self, path: PathBuf) {
         self.kept.with(|k| {
-            let _ = k.outside.try_send(path);
+            let _ = k.outside.try_send(Outside::Open(path));
+        })
+    }
+    /// Shows a book or a folder in Explorer.
+    pub fn reveal(self, path: PathBuf) {
+        self.kept.with(|k| {
+            let _ = k.outside.try_send(Outside::Reveal(path));
         })
     }
 
@@ -1346,6 +1374,19 @@ impl State {
     /// The reader shown.
     pub fn reader(self) -> Option<Reader> {
         self.reader_of(self.active.get_untracked()?)
+    }
+}
+
+/// Shows `path` in Explorer; if it is gone, the folder nearest to where it was.
+async fn show_place(path: PathBuf) -> Result<(), String> {
+    let look = {
+        let path = path.clone();
+        move || path.ancestors().find(|p| p.exists()).map(Path::to_owned)
+    };
+    match blocking(look).await.ok().flatten() {
+        Some(there) if there == path => reveal_path(path).await,
+        Some(near) => open_path(near).await,
+        None => Err("nothing is there".into()),
     }
 }
 

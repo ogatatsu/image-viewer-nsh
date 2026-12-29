@@ -78,27 +78,48 @@ pub fn picker(s: State, pick: Pick) -> impl IntoElement {
 
 /// Over a corner of the window: the move under way, or what it came to.
 pub fn cards(s: State) -> impl IntoElement {
-    /// Most moves are over before this.
+    let late = overdue(computed(move || s.moving.with(|m| m.is_some())));
+    let at_bin = computed(move || s.deleting.get() > 0);
+    let slow = overdue(at_bin);
+    ui::corner(move || s.active.get().is_some())
+        .child(when(late, move || progress(s)))
+        // At once if the window waits for it.
+        .child(when(move || at_bin.get() && (slow.get() || s.closing.get()), move || {
+            dynamic(move || {
+                let mut text = format!("{}冊をごみ箱へ移しています。", s.deleting.get_untracked());
+                if s.closing.get() {
+                    text += "終わると閉じます。"
+                }
+                ui::card(|| false, Some(text.clone())).child(
+                    ui::card_row()
+                        .child(ui::spinning(|| true))
+                        .child(ui::body(text).flex_1().min_w_0()),
+                )
+            })
+        }))
+        .child(dynamic(move || s.notice.get().map(|n| notice(s, n))))
+}
+/// Whether `on` has lasted a while. Most moves and deletions are over before.
+fn overdue(on: Memo<bool>) -> Signal<bool> {
     const LATE: Duration = Duration::from_millis(300);
-    let moving = computed(move || s.moving.with(|m| m.is_some()));
     let late = signal(false);
+    let turn = signal(0u64);
     effect(move || {
-        if moving.get() {
-            drop(set_timeout(LATE, move || late.set(moving.get_untracked())))
+        let on = on.get();
+        // The wait of one before is not that of this one.
+        let mine = turn.get_untracked() + 1;
+        turn.set(mine);
+        if on {
+            drop(set_timeout(LATE, move || {
+                if turn.get_untracked() == mine {
+                    late.set(true)
+                }
+            }))
         } else {
             late.set(false)
         }
     });
-    ui::corner()
-        .child(when(late, move || progress(s)))
-        .child(when(
-            move || s.closing.get() && s.deleting.get(),
-            || {
-                let text = "ごみ箱へ移しています。終わると閉じます。";
-                ui::card(|| false, Some(text.into())).child(ui::card_row().child(ui::body(text)))
-            },
-        ))
-        .child(dynamic(move || s.notice.get().map(|n| notice(s, n))))
+    late
 }
 fn progress(s: State) -> impl IntoElement {
     let now = move || s.moving.get();
@@ -256,7 +277,7 @@ pub fn history(s: State) -> impl IntoElement {
         close,
         view().flex_1().min_h_0().child(when(move || count.get() > 0, rows).otherwise(none)),
         ui::bar()
-            .child(ui::plain_button("履歴を消す…", move || count.get() > 0, clear))
+            .child(ui::text_button("履歴を消す…", None, false, clear).disabled(move || count.get() == 0))
             .child(view().flex_1())
             .child(ui::text_button("閉じる", None, false, close)),
     )

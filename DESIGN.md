@@ -33,9 +33,13 @@ choice, and is as it was left when it shows again.
 - A closed tab comes back where it was, the latest first: a book at its page, a
   shelf as it was left. Books deleted do not. A tab's menu has this beside the
   key; it is dimmed while there is none. The tab is there at once, as a new one.
+- A shelf's tab says what it searches for, then its place. The tip of a tab has the
+  folder under the name, which is read out too where two have one name.
 - A long title is cut around its volume (`ui::title`), which always shows.
 - Icon-only buttons have a name, and a tip with their shortcut. A menu shows
   the first key of a command at its end.
+- Tab goes as the screen reads: the strip of tabs, the sidebar, the bar, the
+  covers, the details.
 - What asks something before it acts, or opens a dialog, ends in "…".
 
 ## Shelf
@@ -75,8 +79,13 @@ and a button to call it off. Then it says what became of it, with "元に戻す"
 10 seconds, which stop while the pointer or the focus is on the card or a dialog
 is over it. Books that stayed are told of in an alert, by reason, and stay
 chosen. Only one move or deletion runs at a time: the buttons are off meanwhile.
-Closing the window during a move asks first. During a deletion it waits: a card
-says so, and the window goes once it is done, or stays to tell of what could not go.
+A deletion has a card after 300 ms too, with the count alone, as it cannot be
+called off. Closing the window during a move asks first. During a deletion it
+waits: the card says so, and the window goes once it is done, or stays to tell of
+what could not go. Cards are 12 points from the corner, over the bar a book has there.
+
+"エクスプローラーで表示" shows the nearest folder left if the file is gone, and an
+alert if there is none.
 
 The clock beside the button that registers folders opens the history, a dialog
 as tall as the shortcuts' with a virtual list: title and time, what was done, why
@@ -87,7 +96,9 @@ question. In a bar under 660 points the buttons to move and delete are icons.
 
 Pages are read right to left unless the book is set otherwise, two at a time,
 with the cover alone; that button is off page by page. The pages are no stop of
-Tab, as the keys turn them anyway. A wide page is a spread by itself. Transparent pages lie on white paper, in dark too. The slider runs the
+Tab, as the keys turn them anyway. A right click on them has the shelf's menu for the
+book; the menu of its tab, which the keyboard reaches, shows it in Explorer and moves
+it. Moving is there only for books of the shelf. A wide page is a spread by itself. Transparent pages lie on white paper, in dark too. The slider runs the
 way the book is read. The book can be deleted from its bar, always after a
 question; its tab closes, and comes back if the file could not go. In full screen the
 strip and the bar leave the page. Each comes back by itself: when the pointer
@@ -106,8 +117,11 @@ with down too, puts the window back as it was, maximized or not.
 A 600 point dialog over the window lists every command under where it works.
 A command has any number of keys, each a chip with a button to take it off; the
 plus waits for one more and shows its ring meanwhile. A key another command has
-is only taken after a question in the row itself; one with a fixed use says why
-not. Changes hold at once and are saved: there is nothing to confirm. The button
+is only taken after a question in the row itself, which says where the other works if
+two have one name; one with a fixed use says why
+not. Changes hold at once and are saved: there is nothing to confirm, so the button that
+closes a dialog like this is never the primary one, and those at the start of its
+foot are filled, in line with the contents. The button
 for the first keys shows only on a changed row, in room of its own before the keys, so no row
 moves and the pluses line up with the close button. Tips and spoken hints name the keys as they are now, with the characters
 of the keyboard in use. No shortcut runs while the dialog is open.
@@ -116,6 +130,8 @@ of the keyboard in use. No shortcut runs while the dialog is open.
 
 - All controls: hover, press and selection colors over 120 ms ease-out;
   buttons scale to 0.97. Zero under reduced motion.
+- The slider: its line darkens under the pointer, and a halo of 5 points around the
+  thumb shows on hover and darkens on a press, over 120 ms.
 - Turning a page: instant, on purpose. It is the most repeated act in the
   app, and any transition delays reading. The page before stays until the
   next is ready, so nothing flashes.
@@ -139,6 +155,6 @@ of the keyboard in use. No shortcut runs while the dialog is open.
   hover and press with color over 120 ms, as the folders on the left do.
 - The card of a move: fades in and rises 8 points over 180 ms ease-out, fades out
   over 180 ms; its bar follows over 120 ms. Instant under reduced motion.
-- The card of a deletion the window waits for: comes and goes as the card of a move.
+- The card of a deletion: comes and goes as the card of a move; its icon spins.
 - Files dragged over the window: the drop wash fades in over 120 ms. What a
   drop would do shows once the files are looked at.
