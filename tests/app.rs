@@ -309,10 +309,14 @@ fn a_broken_book_says_so_and_closes() -> Test {
     app.wait_for("この本を開けません")?;
     // In words of its own, not the library's.
     app.wait_for("ファイルが壊れているか、移動された可能性があります。")?;
+    app.press("text:標準のアプリで開く")?;
     app.press("text:エクスプローラーで表示")?;
     app.wait(Duration::from_millis(200))?;
-    let asked = nsh_core::file_dialog::FileRequest::RevealPath(library.path().join("壊れた本.zip"));
-    assert!(app.screen().file_requests().contains(&asked));
+    use nsh_core::file_dialog::FileRequest::{OpenPath, RevealPath};
+    let book = library.path().join("壊れた本.zip");
+    for asked in [OpenPath(book.clone()), RevealPath(book)] {
+        assert!(app.screen().file_requests().contains(&asked), "{asked:?}");
+    }
     app.press("text:タブを閉じる")?;
     app.wait_for("label:本 2")
 }
@@ -1287,6 +1291,7 @@ fn a_folder_without_pictures_has_nothing_to_delete() -> Test {
     app.wait_for("この本を開けません")?;
     app.wait_for("画像が見つかりませんでした。")?;
     assert!(!app.screen().shows("ファイルを削除…"));
+    assert!(!app.screen().shows("標準のアプリで開く"));
     // Nor by the key, which says so and leaves the tab.
     app.answer_dialogs_myself();
     app.press_key("delete")?;

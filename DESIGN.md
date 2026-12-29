@@ -94,7 +94,8 @@ is closed or all is saved, and comes back when a save fails again. Closing the w
 asks while something is unsaved. Cards are 12 points from the corner, over the bar a book has there.
 
 "エクスプローラーで表示" shows the nearest folder left if the file is gone, and an
-alert if there is none.
+alert if there is none. A book that did not open offers "標準のアプリで開く" beside it,
+but not a folder without pictures, where both would show Explorer.
 
 The clock beside the button that registers folders opens the history, a dialog
 as tall as the shortcuts' with a virtual list: title and time, what was done, why

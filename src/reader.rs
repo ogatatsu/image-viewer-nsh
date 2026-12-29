@@ -689,11 +689,17 @@ fn message(r: Reader) -> Option<AnyElement> {
             let id = r.tab.with(|t| t.id);
             let close = ui::text_button("タブを閉じる", None, false, move || r.state.close(id));
             let path = r.tab.with(|t| t.path.clone());
+            let shown = path.clone();
             let reveal = ui::text_button("エクスプローラーで表示", None, false, move || {
-                r.state.reveal(path.clone())
+                r.state.reveal(shown.clone())
             });
             let mut actions = vec![close.into_element(), reveal.into_element()];
+            // A folder's default app is Explorer, which is there already.
             if e != loader::NOTHING {
+                let outside = ui::text_button("標準のアプリで開く", None, false, move || {
+                    r.state.open_outside(path.clone())
+                });
+                actions.insert(1, outside.into_element());
                 let delete = ui::danger_button("ファイルを削除…", || true, move || r.delete());
                 actions.push(delete.into_element())
             }
