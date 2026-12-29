@@ -2,18 +2,19 @@
 //!
 //! The spreads beside the one shown are mounted under it with their pictures
 //! loaded, so turning the page only changes which one is opaque.
-use crate::data::library::Item;
+use crate::data::library::{self, Item};
 use crate::data::archive::Book;
 use crate::data::loader::{self, News, Want};
 use crate::data::spread::{Place, Size as PageSize, Spread, pair, place};
 use crate::keys::Action;
-use crate::state::{Edge, State, Tab};
+use crate::state::{Edge, Ends, State, Tab, same};
 use crate::ui::{self, Command, Glyph, Tool, size};
 use nsh_core::element::desktop::current_window;
 use nsh_core::element::{ImageSrc, Stored};
 use nsh_core::prelude::*;
 use nsh_core::{AuxClickButton, AuxClickEvent, KeyEvent, WheelDelta, WheelEvent};
 use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -31,6 +32,11 @@ const EDGE: f32 = 8.;
 const AWAY: f32 = size::BAR + 12.;
 /// How long the pointer rests on the pages in full screen before it hides.
 const STILL: Duration = Duration::from_secs(2);
+/// Turns closer together than this are one go, which does not reach into
+/// another book: the wheel still turning, clicks to skip pages.
+const PAUSE: Duration = Duration::from_millis(300);
+/// How long the book past the end is offered.
+const OFFER: Duration = Duration::from_secs(4);
 
 #[derive(Debug, Clone, PartialEq)]
 enum Phase {
@@ -86,7 +92,23 @@ pub struct Reader {
     /// The book's files were closed, though its pages still show.
     left: Stored<bool>,
     /// The book by its path on the shelf, if it is there.
-    shelved: Memo<Option<std::path::PathBuf>>,
+    shelved: Memo<Option<PathBuf>>,
+    /// The books of its folder, once they are known: for one that was not
+    /// opened from a shelf.
+    near: Signal<Option<Rc<Vec<PathBuf>>>>,
+    /// The books after it and before it.
+    next: Memo<Option<PathBuf>>,
+    previous: Memo<Option<PathBuf>>,
+    /// The way past the end that was offered: 1 on, -1 back.
+    offered: Signal<Option<isize>>,
+    /// Counts the times it was, and whether the pointer is on it.
+    offers: Stored<(u64, bool)>,
+    /// There was a pause since: the next turn goes there.
+    armed: Stored<bool>,
+    /// When pages were last turned, or tried to be.
+    stirred: Stored<Instant>,
+    /// The wheel may still turn from the book before.
+    hushed: Stored<bool>,
 }
 
 impl Reader {
@@ -105,6 +127,42 @@ impl Reader {
         });
         let stage = signal((0., 0.));
         let scale = computed(move || window.state().map_or(1., |s| s.scale_factor).max(0.5));
+        let row = computed(move || {
+            state.tabs.with(|t| t.iter().find(|t| t.id == id).and_then(|t| t.row.clone()))
+        });
+        let near = signal(None::<Rc<Vec<PathBuf>>>);
+        let beside = |on: bool| {
+            let own = path.clone();
+            computed(move || {
+                let from_shelf = row.get();
+                let known = from_shelf.is_some();
+                let row = from_shelf.or_else(|| near.get())?;
+                let at = row.iter().position(|p| same(p, &own))?;
+                // The folder was only just read.
+                let there = |p: &&PathBuf| !known || state.may_be_there(p);
+                let found = if on {
+                    row[at + 1..].iter().find(there)
+                } else {
+                    row[..at].iter().rev().find(there)
+                };
+                found.cloned()
+            })
+        };
+        let (next, previous) = (beside(true), beside(false));
+        let own = path.clone();
+        effect(move || {
+            // Files come and go by what is done to them here.
+            state.logged.get();
+            if row.with(|r| r.is_some()) {
+                return;
+            }
+            let own = own.clone();
+            spawn(async move {
+                if let Ok(books) = blocking(move || library::beside(&own)).await {
+                    near.set(Some(Rc::new(books)))
+                }
+            });
+        });
         let last = stored(None);
         let shown = computed(move || {
             let to = spreads.with(|s| place_of(s, page.get()));
@@ -114,7 +172,7 @@ impl Reader {
         });
         Self {
             state,
-            ending: stored(false),
+            ending: stored(tab.from_end),
             at: stored(tab.at.clone()),
             tab: stored(tab),
             book: stored(None),
@@ -145,6 +203,14 @@ impl Reader {
             opening: stored(None),
             left: stored(false),
             shelved: computed(move || state.on_shelf(&path)),
+            near,
+            next,
+            previous,
+            offered: signal(None),
+            offers: stored((0, false)),
+            armed: stored(false),
+            stirred: stored(Instant::now()),
+            hushed: stored(true),
         }
     }
     /// Asks, and moves the book's file to the Recycle Bin.
@@ -168,6 +234,7 @@ impl Reader {
     }
     fn show(self, index: usize) {
         self.ending.replace(false);
+        self.offered.set(None);
         let spreads = self.spreads.get_untracked();
         if let Some(s) = spreads.get(index.min(spreads.len().saturating_sub(1))) {
             self.turned.replace(Some(Instant::now()));
@@ -176,8 +243,80 @@ impl Reader {
     }
     /// Turns `by` spreads in reading order.
     pub fn turn(self, by: isize) {
-        let index = untracked(|| self.index());
-        self.show(index.saturating_add_signed(by))
+        self.stir();
+        self.go(by)
+    }
+    fn go(self, by: isize) {
+        let (index, count) = untracked(|| (self.index(), self.count()));
+        if count == 0 {
+            return;
+        }
+        let past = if by > 0 { index + 1 >= count } else { index == 0 };
+        if !past {
+            return self.show(index.saturating_add_signed(by));
+        }
+        let way = by.signum();
+        let there = untracked(|| self.beside(way));
+        match there {
+            Some(path) if self.offered.get_untracked() == Some(way) && self.armed.get() => {
+                self.pass_on(path, way < 0)
+            }
+            _ => self.offer(way),
+        }
+    }
+    /// Notes that pages are being turned, by whatever does it.
+    fn stir(self) {
+        if self.stirred.replace(Instant::now()).elapsed() >= PAUSE {
+            self.armed.replace(self.offered.get_untracked().is_some());
+        }
+    }
+    /// What the wheel does from the book before is not for this one.
+    pub fn hush(self) {
+        self.stirred.replace(Instant::now());
+        self.hushed.replace(true);
+    }
+    /// The book after this one, or before it.
+    fn beside(self, way: isize) -> Option<PathBuf> {
+        if way > 0 { self.next.get() } else { self.previous.get() }
+    }
+    fn pass_on(self, path: PathBuf, from_end: bool) {
+        self.offered.set(None);
+        self.state.pass_on(self.tab.with(|t| t.id), &path, from_end)
+    }
+    /// Goes to the next book, or the one before, or says that there is none.
+    pub fn step(self, way: isize) {
+        match untracked(|| self.beside(way)) {
+            Some(path) => self.pass_on(path, false),
+            None => self.offer(way),
+        }
+    }
+    /// Says for a while what lies past the end.
+    fn offer(self, way: isize) {
+        let id = self.tab.with(|t| t.id);
+        let listed = self.near.with_untracked(|n| n.is_some())
+            || self.state.tabs.with_untracked(|t| t.iter().any(|t| t.id == id && t.row.is_some()));
+        // Its folder is still being read.
+        if !listed {
+            return;
+        }
+        if self.offered.get_untracked() != Some(way) {
+            self.armed.replace(false);
+            self.offers.with(|o| o.1 = false);
+            self.offered.set(Some(way))
+        }
+        self.offer_on()
+    }
+    /// Counts its time from now.
+    fn offer_on(self) {
+        let mine = self.offers.with(|o| {
+            o.0 += 1;
+            o.0
+        });
+        set_timeout(OFFER, move || {
+            if self.offers.with(|o| *o == (mine, false)) {
+                self.offered.set(None)
+            }
+        });
     }
     /// Turns toward a side of the window.
     pub fn toward(self, left: bool) {
@@ -438,6 +577,14 @@ pub fn book_view(state: State, tab: Tab) -> View {
         }
     });
     effect(move || r.remember());
+    effect(move || {
+        if r.active.get() {
+            let (index, count) = (r.index(), r.count());
+            r.state.ends.set(Ends { start: index == 0, end: index + 1 >= count, rtl: r.rtl.get() })
+        } else {
+            r.offered.set(None)
+        }
+    });
     let room = move || px(if state.full() { 0. } else { size::BAR });
     // A book that did not open has no bar to leave room for.
     let below = move || {
@@ -470,6 +617,22 @@ pub fn book_view(state: State, tab: Tab) -> View {
                 .duration(ui::motion(ui::MEDIUM))
                 .ease_out(),
         )
+        .child(dynamic(move || r.offered.get().map(|way| offer(r, way))))
+}
+/// The book past the end of this one, or that there is none.
+fn offer(r: Reader, way: isize) -> View {
+    let Some(path) = r.beside(way) else {
+        return ui::no_more(if way > 0 { "最後の本です" } else { "最初の本です" });
+    };
+    let kind = if way > 0 { "次の本" } else { "前の本" };
+    let over = move |on: bool| {
+        r.offers.with(|o| o.1 = on);
+        if !on {
+            r.offer_on()
+        }
+    };
+    let name = library::name(&path);
+    ui::offer(kind, name, "もう一度めくると開きます", move || r.pass_on(path.clone(), way < 0), over)
 }
 
 /// What the menu on the pages does: what the one on the shelf does to a book.
@@ -554,6 +717,13 @@ fn stage(r: Reader) -> View {
             _ => {}
         })
         .on_wheel(move |e: &WheelEvent| {
+            if r.hushed.get() {
+                if r.stirred.with(|s| s.elapsed()) < PAUSE {
+                    return r.hush();
+                }
+                r.hushed.replace(false);
+            }
+            r.stir();
             let by = match e.delta {
                 WheelDelta::Lines(d) => d.y.clamp(-1., 1.),
                 WheelDelta::Points(d) => f32::from(d.y) / 60.,
@@ -569,7 +739,7 @@ fn stage(r: Reader) -> View {
                 whole
             });
             if turned != 0. {
-                r.turn(turned as isize)
+                r.go(turned as isize)
             }
         })
         .on_mouse_move(move |e: &MouseEvent| {
@@ -693,13 +863,19 @@ fn message(r: Reader) -> Option<AnyElement> {
             let reveal = ui::text_button("エクスプローラーで表示", None, false, move || {
                 r.state.reveal(shown.clone())
             });
-            let mut actions = vec![close.into_element(), reveal.into_element()];
+            let step = |label, way| {
+                ui::text_button(label, None, false, move || r.step(way))
+                    .disabled(move || r.beside(way).is_none())
+                    .into_element()
+            };
+            let mut actions =
+                vec![step("前の本", -1), step("次の本", 1), close.into_element(), reveal.into_element()];
             // A folder's default app is Explorer, which is there already.
             if e != loader::NOTHING {
                 let outside = ui::text_button("標準のアプリで開く", None, false, move || {
                     r.state.open_outside(path.clone())
                 });
-                actions.insert(1, outside.into_element());
+                actions.insert(3, outside.into_element());
                 let delete = ui::danger_button("ファイルを削除…", || true, move || r.delete());
                 actions.push(delete.into_element())
             }
@@ -762,12 +938,14 @@ fn controls(r: Reader) -> View {
             })
             .min_w(px(84.)),
         )
+        .child(beyond(r, true))
         .child(ui::page_slider(
             move || r.index() as f64,
             move || r.count().saturating_sub(1).max(1) as f64,
             move || r.rtl.get(),
             move |v| r.show(v as usize),
         ))
+        .child(beyond(r, false))
         .child(ui::segmented(
             "ページの並べ方",
             &[(true, "見開き"), (false, "単ページ")],
@@ -818,6 +996,21 @@ fn controls(r: Reader) -> View {
             .disabled(move || state.busy.get()),
         )
         .child(full_button(state))
+}
+/// The button at an end of the slider, to the book that lies that way.
+fn beyond(r: Reader, left: bool) -> impl IntoElement {
+    let on = move || left == r.rtl.get();
+    let way = move || if on() { 1 } else { -1 };
+    ui::tool(
+        Tool {
+            label: Rc::new(move || if on() { "次の本" } else { "前の本" }.into()),
+            ..Tool::new("", if left { Glyph::SkipLeft } else { Glyph::SkipRight }).keys(move || {
+                r.state.key_names(if on() { Action::NextBook } else { Action::PreviousBook })
+            })
+        },
+        move || r.step(untracked(way)),
+    )
+    .disabled(move || r.beside(way()).is_none())
 }
 /// Into full screen, and out of it.
 pub fn full_button(state: State) -> impl IntoElement {

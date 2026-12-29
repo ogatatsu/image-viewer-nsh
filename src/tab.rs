@@ -129,6 +129,13 @@ impl Shelf {
         Rc::new(shown)
     }
 
+    /// Opens a book it shows, or shows its tab. The books here now are those
+    /// before and after it.
+    pub fn open(self, path: &Path, behind: bool) {
+        let row = untracked(|| self.shown()).iter().map(|i| i.path.clone()).collect();
+        self.state.open(path, Rc::new(row), behind)
+    }
+
     // Choosing.
 
     /// Shows the details or puts them away, where there is room for them.

@@ -1,7 +1,7 @@
 //! The whole app without a screen: shelf, reader and tabs.
 use nsh_app_image_viewer_nsh::App;
 use nsh_app_image_viewer_nsh::data::picture::{Pixels, to_jpeg};
-use nsh_engine::{EngineConfig, Environment, Os, Points, Root, Size};
+use nsh_engine::{EngineConfig, Environment, Os, Point, Points, Root, Size};
 use nsh_testing::{DialogAnswer, Headless, MemoryStorage};
 use std::io::Write;
 use std::path::Path;
@@ -921,8 +921,8 @@ fn the_keys_of_commands_can_be_changed() -> Test {
     app.wait_for("キーボードショートカット")?;
     // Only the dialog hears the keys.
     app.press_key("ctrl+w")?;
-    record(&mut app, "next", "n")?;
-    app.wait_for("id:next >> text:N")?;
+    record(&mut app, "next", "j")?;
+    app.wait_for("id:next >> text:J")?;
     // Taken away, it is free for another.
     app.press("label:← を外す")?;
     app.wait_for_gone("label:← を外す", gone)?;
@@ -943,7 +943,7 @@ fn the_keys_of_commands_can_be_changed() -> Test {
     app.wait_for("キーボードショートカット")?;
     app.press_key("escape")?;
     app.wait_for_gone("キーボードショートカット", gone)?;
-    app.press_key("n")?;
+    app.press_key("j")?;
     app.wait_for("2-3 / 9")?;
     app.press_key("space")?;
     app.wait_for("4-5 / 9")?;
@@ -963,7 +963,7 @@ fn the_keys_of_commands_can_be_changed() -> Test {
     app.wait_for_gone("キーボードショートカット", gone)?;
     app.press_key("home")?;
     app.wait_for("1 / 9")?;
-    app.press_key("n")?;
+    app.press_key("j")?;
     app.press_key("left")?;
     app.wait_for("2-3 / 9")
 }
@@ -1311,7 +1311,8 @@ fn space_never_goes_back_in_a_book_read_to_the_right() -> Test {
     app.press_key("down")?;
     app.wait_for("2 / 9")?;
     // The page itself is no stop of Tab: Space pressed its left side there,
-    // and went back.
+    // and went back. The button to the book before comes first.
+    app.press_key("tab")?;
     app.press_key("tab")?;
     app.press_key("space")?;
     app.wait(Duration::from_millis(300))?;
@@ -1990,4 +1991,248 @@ fn the_arrows_go_between_the_folders_to_move_to() -> Test {
     app.wait_for("「3二」の移動先")?;
     assert!(dir.path().join("甲/3二.zip").exists());
     Ok(())
+}
+
+/// Three books of 2, 3 and 4 pages, page by page.
+fn series() -> Result<(tempfile::TempDir, Headless), String> {
+    let library = tempfile::tempdir().unwrap();
+    for (name, pages) in [("1a", 2), ("2b", 3), ("3c", 4)] {
+        zip(&library.path().join(format!("{name}.zip")), &vec![(70, 100); pages]);
+    }
+    let app = shelf_of(library.path(), "label:3c")?;
+    Ok((library, app))
+}
+/// Longer than turns that are one go.
+const PAUSE: Duration = Duration::from_millis(400);
+const GONE: Duration = Duration::from_secs(5);
+
+#[test]
+fn keys_and_buttons_go_to_the_books_beside() -> Test {
+    let (_library, mut app) = series()?;
+    open(&mut app, "label:1a")?;
+    app.wait_for("1 / 2")?;
+    assert!(!app.screen().enabled("label:前の本")?);
+    app.press_key("n")?;
+    app.wait_for("1 / 3")?;
+    app.press_key("left")?;
+    app.wait_for("2-3 / 3")?;
+    app.press("label:次の本")?;
+    app.wait_for("1 / 4")?;
+    // In the same tab all the while.
+    assert!(!app.screen().matches("label:タブを閉じる >> nth=1")?);
+    // The last one says so and stays.
+    assert!(!app.screen().enabled("label:次の本")?);
+    app.press_key("n")?;
+    app.wait_for("label:最後の本です")?;
+    app.wait_for("1 / 4")?;
+    // Back at the page it was left at, and on the first at its own.
+    app.press_key("p")?;
+    app.wait_for("2-3 / 3")?;
+    app.press("label:前の本")?;
+    app.wait_for("1 / 2")?;
+    app.press_key("p")?;
+    app.wait_for("label:最初の本です")?;
+    // The books passed are not closed tabs.
+    app.press_key("ctrl+shift+t")?;
+    app.wait(Duration::from_millis(200))?;
+    app.wait_for("1 / 2")?;
+    assert!(!app.screen().matches("label:タブを閉じる >> nth=1")?);
+    Ok(())
+}
+#[test]
+fn turning_past_an_end_offers_the_book_there_first() -> Test {
+    let (_library, mut app) = series()?;
+    open(&mut app, "label:1a")?;
+    app.wait_for("1 / 2")?;
+    app.press_key("space")?;
+    app.wait_for("2 / 2")?;
+    app.wait(PAUSE)?;
+    app.press_key("space")?;
+    app.wait_for("label:次の本を開く")?;
+    // Another in the same go does not count.
+    app.press_key("space")?;
+    app.wait(PAUSE)?;
+    app.wait_for("2 / 2")?;
+    // Turning back takes it away.
+    app.press_key("shift+space")?;
+    app.wait_for("1 / 2")?;
+    app.wait_for_gone("label:次の本を開く", GONE)?;
+    app.press_key("end")?;
+    app.wait_for("2 / 2")?;
+    app.wait(PAUSE)?;
+    app.press_key("left")?;
+    app.wait_for("label:次の本を開く")?;
+    app.wait(PAUSE)?;
+    app.press_key("left")?;
+    app.wait_for("1 / 3")?;
+    app.wait_for_gone("label:次の本を開く", GONE)?;
+    // Backwards the book before shows its end, wherever it was left.
+    app.press("label:前の本")?;
+    app.wait_for("2 / 2")?;
+    app.press_key("home")?;
+    app.wait_for("1 / 2")?;
+    app.press_key("n")?;
+    app.wait_for("1 / 3")?;
+    app.wait(PAUSE)?;
+    app.press_key("right")?;
+    app.wait_for("label:前の本を開く")?;
+    app.wait(PAUSE)?;
+    app.press_key("right")?;
+    app.wait_for("2 / 2")?;
+    // A press on the offer does the same, and it goes by itself.
+    app.wait(PAUSE)?;
+    app.press_key("space")?;
+    app.press("label:次の本を開く")?;
+    app.wait_for("1 / 3")?;
+    app.press_key("end")?;
+    app.wait_for("2-3 / 3")?;
+    app.press_key("space")?;
+    app.wait_for("label:次の本を開く")?;
+    app.wait_for_gone("label:次の本を開く", Duration::from_secs(6))?;
+    app.wait_for("2-3 / 3")
+}
+#[test]
+fn a_held_key_stops_at_the_end_of_the_book() -> Test {
+    let (_library, mut app) = series()?;
+    open(&mut app, "label:3c")?;
+    app.wait_for("1 / 4")?;
+    app.press_key("p")?;
+    app.wait_for("1 / 3")?;
+    app.hold_key("space", 6)?;
+    app.wait_for("2-3 / 3")?;
+    app.wait(PAUSE)?;
+    // Held on the offer it still does not go on.
+    app.hold_key("space", 6)?;
+    app.wait_for("label:次の本を開く")?;
+    app.wait(PAUSE)?;
+    app.wait_for("2-3 / 3")
+}
+#[test]
+fn the_wheel_stops_at_the_end_until_it_rests() -> Test {
+    let (library, _) = series()?;
+    let mut app = shelf_in(start_on(Os::Linux), library.path(), "label:3c")?;
+    open(&mut app, "label:1a")?;
+    app.wait_for("1 / 2")?;
+    app.wait(PAUSE)?;
+    let turn = |app: &mut Headless| app.wheel("label:1 ページ", Point { x: Points(0.), y: Points(60.) });
+    turn(&mut app)?;
+    app.wait_for("2 / 2")?;
+    let turn = |app: &mut Headless| app.wheel("label:2 ページ", Point { x: Points(0.), y: Points(60.) });
+    for _ in 0..5 {
+        turn(&mut app)?
+    }
+    app.wait_for("label:次の本を開く")?;
+    app.wait_for("2 / 2")?;
+    app.wait(PAUSE)?;
+    turn(&mut app)?;
+    app.wait_for("1 / 3")
+}
+#[test]
+fn the_order_is_that_of_the_shelf_as_it_was() -> Test {
+    let (_library, mut app) = series()?;
+    // Read last comes first there: the order would change with each book.
+    app.press("最近読んだ")?;
+    open(&mut app, "label:2b")?;
+    app.wait_for("1 / 3")?;
+    app.press_key("n")?;
+    app.wait_for("1 / 4")?;
+    app.press_key("p")?;
+    app.wait_for("1 / 3")?;
+    app.press_key("p")?;
+    app.wait_for("1 / 2")?;
+    app.press_key("ctrl+w")?;
+    // Of a search only what it found.
+    app.press("名前")?;
+    app.type_text("label:タイトルで検索", "a")?;
+    app.wait_for_gone("label:2b", GONE)?;
+    open(&mut app, "label:1a")?;
+    app.wait_for("1 / 2")?;
+    app.press_key("n")?;
+    app.wait_for("label:最後の本です")
+}
+#[test]
+fn a_book_open_in_another_tab_is_shown_there() -> Test {
+    let (_library, mut app) = series()?;
+    open(&mut app, "label:2b")?;
+    app.wait_for("1 / 3")?;
+    app.press_key("left")?;
+    app.wait_for("2-3 / 3")?;
+    app.press("本棚")?;
+    open(&mut app, "label:1a")?;
+    app.wait_for("1 / 2")?;
+    app.press_key("n")?;
+    app.wait_for("2-3 / 3")?;
+    app.wait_for("label:タブを閉じる >> nth=1")?;
+    app.press_key("ctrl+tab")?;
+    app.wait_for("1 / 2")
+}
+#[test]
+fn a_book_that_does_not_open_can_be_passed() -> Test {
+    let (library, mut app) = series()?;
+    std::fs::write(library.path().join("2b.zip"), "junk").unwrap();
+    open(&mut app, "label:1a")?;
+    app.wait_for("1 / 2")?;
+    app.press_key("n")?;
+    app.wait_for("この本を開けません")?;
+    app.press("text:次の本")?;
+    app.wait_for("1 / 4")?;
+    app.press_key("p")?;
+    app.wait_for("この本を開けません")?;
+    app.press_key("p")?;
+    app.wait_for("1 / 2")
+}
+#[test]
+fn a_deleted_book_is_passed_over() -> Test {
+    bin();
+    let (library, mut app) = series()?;
+    app.answer_dialogs_myself();
+    open(&mut app, "label:1a")?;
+    app.wait_for("1 / 2")?;
+    app.press("本棚")?;
+    app.right_click("label:2b")?;
+    app.press("削除…")?;
+    answer(&mut app, "「2b」を削除しますか？", "ごみ箱へ移す")?;
+    app.wait_for_gone("label:2b", GONE)?;
+    app.press_key("ctrl+tab")?;
+    app.wait_for("1 / 2")?;
+    app.press_key("n")?;
+    app.wait_for("1 / 4")?;
+    assert!(!library.path().join("2b.zip").exists());
+    Ok(())
+}
+#[test]
+fn a_moved_book_keeps_its_place_among_the_others() -> Test {
+    let (dir, mut app) = two_folders(|_| {})?;
+    app.press("甲 >> nth=0")?;
+    open(&mut app, "label:2一")?;
+    app.wait_for("1 / 2")?;
+    app.press("本棚")?;
+    app.press("label:3二")?;
+    app.press_key("m")?;
+    app.wait_for("「3二」の移動先")?;
+    app.wait(Duration::from_millis(100))?;
+    app.press_key("enter")?;
+    app.wait_for("「3二」を「乙」へ移動しました")?;
+    assert!(dir.path().join("乙/3二.zip").exists());
+    app.press_key("ctrl+tab")?;
+    app.wait_for("1 / 2")?;
+    app.press_key("n")?;
+    app.wait_for("1 / 3")?;
+    app.press_key("n")?;
+    app.wait_for("1 / 4")
+}
+#[test]
+fn a_book_from_outside_has_those_of_its_folder_beside_it() -> Test {
+    let (library, _) = series()?;
+    let mut app = start();
+    app.wait_for("漫画のフォルダを登録してください")?;
+    app.on_open_dialog(vec![library.path().join("2b.zip")])?;
+    app.press_key("ctrl+o")?;
+    app.wait_for("1 / 3")?;
+    app.wait_until("the folder", GONE, |s| s.enabled("label:次の本").unwrap_or(false))?;
+    app.press_key("n")?;
+    app.wait_for("1 / 4")?;
+    app.wait_until("the folder", GONE, |s| s.enabled("label:前の本").unwrap_or(false))?;
+    app.press_key("p")?;
+    app.wait_for("1 / 3")
 }

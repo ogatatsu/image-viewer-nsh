@@ -662,12 +662,10 @@ fn bind_keys(s: State, window: WindowRef) {
         let bind = |action: Action, options: KeyOptions, run: fn(reader::Reader)| {
             bind(action, options, Rc::new(move || s.reader().into_iter().for_each(run)))
         };
-        bind(Action::Left, held, |r| r.toward(true));
-        bind(Action::Right, held, |r| r.toward(false));
-        bind(Action::Next, held, |r| r.turn(1));
-        bind(Action::Previous, held, |r| r.turn(-1));
         bind(Action::First, held, |r| r.first());
         bind(Action::Last, held, |r| r.last());
+        bind(Action::NextBook, once, |r| r.step(1));
+        bind(Action::PreviousBook, once, |r| r.step(-1));
         bind(Action::Double, once, |r| r.state.set(|s| s.double = !s.double));
         bind(Action::Direction, once, |r| r.flip_direction());
         bind(Action::CoverAlone, once, |r| r.flip_cover());
@@ -688,5 +686,22 @@ fn bind_keys(s: State, window: WindowRef) {
                 }
             })
         }
+    });
+    // Held down, a key turns the pages up to an end of the book. Only a press
+    // of its own goes on to another book from there.
+    effect(move || {
+        if s.in_dialog() || s.active.get().is_none() {
+            return;
+        }
+        let ends = s.ends.get();
+        let bind = |action: Action, on: bool, run: fn(reader::Reader)| {
+            let repeat = !if on { ends.end } else { ends.start };
+            let options = KeyOptions { over_focused: OverFocused::Pointer, repeat, ..once };
+            bind(action, options, Rc::new(move || s.reader().into_iter().for_each(run)))
+        };
+        bind(Action::Left, ends.rtl, |r| r.toward(true));
+        bind(Action::Right, !ends.rtl, |r| r.toward(false));
+        bind(Action::Next, true, |r| r.turn(1));
+        bind(Action::Previous, false, |r| r.turn(-1));
     });
 }

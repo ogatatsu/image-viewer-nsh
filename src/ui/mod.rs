@@ -154,6 +154,9 @@ pub enum Glyph {
     Refresh,
     Search,
     Shelf,
+    /// Past the end on that side.
+    SkipLeft,
+    SkipRight,
     Star,
     /// The star of something marked.
     Starred,
@@ -183,6 +186,8 @@ pub fn icon_of(g: Glyph, size: f32, tint: impl Fn() -> AdaptiveColor + 'static) 
         Glyph::Trash => "M3 6h18M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2M10 11v6M14 11v6",
         Glyph::Undo => "M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8M3 3v5h5",
         Glyph::Star | Glyph::Starred => "M12 2.5l2.94 5.95 6.56.96-4.75 4.63 1.12 6.54L12 17.49l-5.87 3.09 1.12-6.54L2.5 9.41l6.56-.96z",
+        Glyph::SkipLeft => "M19 20 9 12l10-8zM5 19V5",
+        Glyph::SkipRight => "m5 4 10 8-10 8zM19 5v14",
         Glyph::Shelf => "m16 6 4 14M12 6v14M8 8v12M4 4v16",
     };
     let fill = if g == Glyph::Starred { "currentColor" } else { "none" };
@@ -985,6 +990,60 @@ pub fn card(leaving: impl Fn() -> bool + 'static, spoken: Option<String>) -> nsh
 pub fn card_row() -> View {
     view().flex_row().items_center().gap_2().min_h(px(CONTROL))
 }
+/// What lies past the end of what is on screen, low in its middle: its kind
+/// and name, and how to get there. A press goes there too.
+pub fn offer(
+    kind: &'static str,
+    name: String,
+    how: &'static str,
+    press: impl Fn() + 'static,
+    over: impl Fn(bool) + Copy + 'static,
+) -> View {
+    let spoken = format!("{kind}: {name}。{how}");
+    let label = format!("{kind}: ");
+    let room = CARD - 2. * INSET - label.chars().map(char_width).sum::<f32>() - 4.;
+    low(card(|| false, Some(spoken)).p_0().overflow_hidden().child(
+        button()
+            // The keys that turn the pages go there: it is no stop of Tab.
+            .focusable(false)
+            .accessibility_label(format!("{kind}を開く"))
+            .w_full()
+            .px(px(INSET))
+            .py_2()
+            .transition_colors()
+            .duration(motion(FAST))
+            .ease_out()
+            .bg(clear)
+            .hover(|s| s.bg(|| theme().foreground.opacity(0.08)))
+            .active(|s| s.bg(pressed_bg))
+            .on_press(press)
+            .on_mouse_enter(move |_: &MouseEvent| over(true))
+            .on_mouse_leave(move |_: &MouseEvent| over(false))
+            .child(
+                view()
+                    .flex_row()
+                    .child(body(label).flex_none())
+                    .child(name_text(move || name.clone().into(), move || room, 1).flex_1().min_w_0()),
+            )
+            .child(caption(how)),
+    ))
+}
+/// The same where nothing lies past the end.
+pub fn no_more(text: &'static str) -> View {
+    // As wide as what it says, with its border.
+    let width = text.chars().map(char_width).sum::<f32>().ceil() + 2. * INSET + 4.;
+    low(card(|| false, Some(text.into())).max_w(px(width)).self_center().child(body(text).text_center()))
+}
+fn low(card: impl IntoElement) -> View {
+    view()
+        .absolute()
+        .left(px(INSET))
+        .right(px(INSET))
+        .bottom(px(BAR + INSET))
+        .items_center()
+        .pointer_events(nsh_core::PointerEvents::BoxNone)
+        .child(view().w_full().max_w(px(CARD)).child(card))
+}
 /// How far something is, from 0 to 100.
 pub fn progress(label: &'static str, value: impl Fn() -> f32 + 'static) -> impl IntoElement {
     nsh_base::progress()
@@ -1015,7 +1074,7 @@ pub fn empty(
         .child(icon_of(glyph, EMPTY_ICON, || theme().muted_foreground))
         .child(heading(title).text_center())
         .child(caption(detail).text_center().max_w(px(420.)))
-        .child(view().flex_row().gap_2().pt_2().children(actions))
+        .child(view().flex_row().flex_wrap().justify_center().gap_2().pt_2().children(actions))
 }
 /// A bar along an edge of the window.
 pub fn bar() -> View {

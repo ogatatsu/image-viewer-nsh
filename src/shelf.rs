@@ -710,7 +710,7 @@ fn cell(
     });
     let open = move |behind: bool| {
         if let Some(item) = item.get_untracked() {
-            s.open(&item.path, behind)
+            h.open(&item.path, behind)
         }
     };
     let delete = move || {

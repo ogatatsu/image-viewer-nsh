@@ -65,6 +65,8 @@ actions! {
     Previous "previous" Reader "前のページ" ["shift+space", "up", "pageup"];
     First "first" Reader "最初のページ" ["home"];
     Last "last" Reader "最後のページ" ["end"];
+    NextBook "next-book" Reader "次の本" ["n"];
+    PreviousBook "previous-book" Reader "前の本" ["p"];
     Double "double" Reader "見開き / 単ページ" ["d"];
     Direction "direction" Reader "右開き / 左開き" ["r"];
     CoverAlone "cover-alone" Reader "表紙を1ページで表示" ["c"];

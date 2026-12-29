@@ -92,6 +92,41 @@ fn walk(dir: &Path, depth: usize, out: &mut Found) {
         }
     }
 }
+/// The books in the folder `book` is in, itself with them, in the order of
+/// their names. Blocks.
+pub fn beside(book: &Path) -> Vec<PathBuf> {
+    let mut out = vec![book.to_path_buf()];
+    let own = book.file_name().map(|n| n.to_string_lossy().to_lowercase());
+    let entries = book.parent().and_then(|p| std::fs::read_dir(p).ok());
+    for entry in entries.into_iter().flatten().flatten() {
+        let (path, Ok(kind)) = (entry.path(), entry.file_type()) else { continue };
+        let file = entry.file_name().to_string_lossy().into_owned();
+        // As it was opened, whatever its case is there.
+        if Some(file.to_lowercase()) == own {
+            continue;
+        }
+        let is_book = if kind.is_dir() {
+            !file.eq_ignore_ascii_case("$RECYCLE.BIN")
+                && !file.ends_with(super::moving::PART)
+                && has_pictures(&path)
+        } else {
+            archive::is_book(&path)
+        };
+        if is_book {
+            out.push(path)
+        }
+    }
+    out.sort_by(|a, b| natural::compare(&name(a), &name(b)).then_with(|| a.cmp(b)));
+    out
+}
+fn has_pictures(dir: &Path) -> bool {
+    std::fs::read_dir(dir).is_ok_and(|entries| {
+        entries.flatten().any(|e| {
+            archive::is_picture(&e.file_name().to_string_lossy())
+                && e.file_type().is_ok_and(|kind| !kind.is_dir())
+        })
+    })
+}
 fn stamp(name: &str, entry: &std::fs::DirEntry) -> u64 {
     let Ok(meta) = entry.metadata() else { return 0 };
     let modified = meta.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok());
@@ -140,6 +175,22 @@ mod tests {
         assert_eq!(names, ["a", "v2", "第1巻"]);
         assert!(scan(dir.path()).unwrap().unread.is_empty());
         assert!(scan(&dir.path().join("gone")).is_none());
+    }
+    #[test]
+    fn the_books_beside_one_are_those_of_its_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let at = |p: &str| dir.path().join(p);
+        for p in ["10.zip", "2.cbz", "3/1.jpg", "4/x.zip", "5.txt", "cover.jpg", "$Recycle.Bin/1.jpg"] {
+            std::fs::create_dir_all(at(p).parent().unwrap()).unwrap();
+            std::fs::write(at(p), "x").unwrap();
+        }
+        let all = ["2.cbz", "3", "10.zip"].map(at);
+        assert_eq!(beside(&at("2.cbz")), all);
+        // A folder of pictures is a book among them.
+        assert_eq!(beside(&at("3")), all);
+        // Opened whatever its name is, or gone since: it has its place.
+        assert_eq!(beside(&at("5.txt")), ["2.cbz", "3", "5.txt", "10.zip"].map(at));
+        assert_eq!(beside(&at("no/1.zip")), [at("no/1.zip")]);
     }
     #[test]
     fn a_book_named_like_a_later_part_is_listed() {

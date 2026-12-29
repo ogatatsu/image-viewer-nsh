@@ -27,6 +27,31 @@ pub struct Tab {
     pub name: String,
     /// The picture to start at (one opened by itself, in its folder).
     pub at: Option<String>,
+    /// It starts at its last page: the book after it was left backwards.
+    pub from_end: bool,
+    /// The books of the shelf it was opened from, as they were then. None for
+    /// one opened otherwise: its folder's books are before and after it.
+    pub row: Option<Rc<Vec<PathBuf>>>,
+    /// The books read in this tab before, and the pages they were left at.
+    pub left: Vec<(PathBuf, String)>,
+}
+impl Tab {
+    /// A book moved: it keeps its place among the others.
+    fn follow(&mut self, old: &Path, new: &Path) {
+        if let Some(row) = &mut self.row
+            && row.iter().any(|p| same(p, old))
+        {
+            Rc::make_mut(row).iter_mut().filter(|p| same(p, old)).for_each(|p| *p = new.into())
+        }
+        self.left.iter_mut().filter(|(p, _)| same(p, old)).for_each(|(p, _)| *p = new.into())
+    }
+}
+/// Where the book on screen is at an end: a held key does not go past it.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Ends {
+    pub start: bool,
+    pub end: bool,
+    pub rtl: bool,
 }
 /// A tab that was closed, and its place among those of its kind.
 #[derive(Clone)]
@@ -177,6 +202,7 @@ pub struct State {
     pub tabs: Signal<Vec<Tab>>,
     /// The open book shown, or none: a shelf is.
     pub active: Signal<Option<u64>>,
+    pub ends: Signal<Ends>,
     /// The shelf tabs, never none.
     pub shelves: Signal<Vec<Shelf>>,
     /// The shelf shown, or the one that was before a book.
@@ -230,7 +256,7 @@ fn now() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
 /// Windows paths name one file whatever their case.
-fn same(a: &Path, b: &Path) -> bool {
+pub(crate) fn same(a: &Path, b: &Path) -> bool {
     a.to_string_lossy().to_lowercase() == b.to_string_lossy().to_lowercase()
 }
 fn dirs() -> (Paths, Option<tempfile::TempDir>) {
@@ -398,6 +424,7 @@ impl State {
             covers: signal_with(HashMap::new(), SignalEquals::Never),
             tabs: signal(vec![]),
             active: signal(None),
+            ends: signal(Ends::default()),
             shelves: signal(vec![]),
             shelf: signal(0),
             closed: signal_with(vec![], SignalEquals::Never),
@@ -810,6 +837,13 @@ impl State {
             let mut paths = items.iter().map(|i| &i.path);
             paths.clone().find(|p| *p == path).or_else(|| paths.find(|p| same(p, path))).cloned()
         })
+    }
+
+    /// Whether a book listed before can be there still (reading subscribes).
+    /// Of one outside the registered folders nothing is known.
+    pub fn may_be_there(self, path: &Path) -> bool {
+        self.items.with(|items| items.iter().any(|i| i.path == path))
+            || !self.settings.with(|s| s.folders.iter().any(|f| path.starts_with(f)))
     }
 
     // Deleting.
@@ -1296,12 +1330,15 @@ impl State {
             self.closed.update(|c| {
                 for c in c {
                     if let Closed::Book { tab, .. } = c
-                        && same(&tab.path, &old.path)
                     {
-                        tab.path = new.path.clone()
+                        if same(&tab.path, &old.path) {
+                            tab.path = new.path.clone()
+                        }
+                        tab.follow(&old.path, &new.path)
                     }
                 }
             });
+            self.tabs.update(|t| t.iter_mut().for_each(|t| t.follow(&old.path, &new.path)));
             self.take_up(&old.path, &new.path);
         });
         // A scan under way would bring the book back to where it was. There is
@@ -1327,8 +1364,7 @@ impl State {
             if old == new && reader.is_none_or(|r| !r.has_let_go()) {
                 continue;
             }
-            let at = reader.and_then(|r| r.page_name()).or_else(|| tab.at.clone());
-            self.renew(Tab { path: new.into(), at, ..tab }, true)
+            self.renew(Tab { path: new.into(), ..self.at_page(tab) }, true)
         }
     }
 
@@ -1490,15 +1526,20 @@ impl State {
     /// where it was to start.
     fn at_page(self, tab: Tab) -> Tab {
         let at = self.reader_of(tab.id).and_then(|r| r.page_name()).or_else(|| tab.at.clone());
-        Tab { at, ..tab }
+        Tab { from_end: tab.from_end && at.is_none(), at, ..tab }
     }
 
-    /// Opens a book, or shows its tab.
-    pub fn open(self, path: &Path, behind: bool) {
-        self.open_at(path, None, behind)
+    /// Opens a book of a shelf that shows `row`, or shows its tab.
+    pub fn open(self, path: &Path, row: Rc<Vec<PathBuf>>, behind: bool) {
+        self.open_at(path, None, Some(row), behind)
     }
-    /// The same, at the page of that name.
-    fn open_at(self, path: &Path, at: Option<String>, behind: bool) {
+    /// Opens a book at the page of that name, or shows its tab.
+    fn open_at(self, path: &Path, at: Option<String>, row: Option<Rc<Vec<PathBuf>>>, behind: bool) {
+        if row.is_some() {
+            self.tabs.update(|t| {
+                t.iter_mut().filter(|t| same(&t.path, path)).for_each(|t| t.row = row.clone())
+            })
+        }
         let open = self.tabs.with_untracked(|t| t.iter().find(|t| same(&t.path, path)).cloned());
         let id = match open {
             Some(tab) => {
@@ -1518,7 +1559,9 @@ impl State {
             }
             None => {
                 let id = self.next_id();
-                let tab = Tab { id, path: path.into(), name: library::name(path), at };
+                let name = library::name(path);
+                let tab =
+                    Tab { id, path: path.into(), name, at, from_end: false, row, left: vec![] };
                 self.tabs.update(|t| t.push(tab));
                 self.forget_closed(path);
                 id
@@ -1527,6 +1570,32 @@ impl State {
         if !behind {
             self.active.set(Some(id))
         }
+    }
+    /// Goes on from the book of a tab to another: in the same tab, or in the
+    /// one that has it open. A book read in this tab before shows the page it
+    /// was left at, but for `from_end`.
+    pub fn pass_on(self, id: u64, path: &Path, from_end: bool) {
+        let tabs = self.tabs.get_untracked();
+        // The bar the keyboard was in goes with the book.
+        self.at_bars.set(None);
+        if let Some(open) = tabs.iter().find(|t| same(&t.path, path)) {
+            if let Some(reader) = self.reader_of(open.id) {
+                reader.hush()
+            }
+            self.active.set(Some(open.id));
+            return;
+        }
+        let Some(tab) = tabs.into_iter().find(|t| t.id == id) else { return };
+        let mut left = tab.left.clone();
+        if let Some(page) = self.reader_of(id).and_then(|r| r.page_name()) {
+            left.retain(|(p, _)| !same(p, &tab.path));
+            left.push((tab.path.clone(), page))
+        }
+        let at = left.iter().find(|(p, _)| !from_end && same(p, path)).map(|(_, page)| page.clone());
+        batch(|| {
+            self.forget_closed(path);
+            self.renew(Tab { path: path.into(), name: library::name(path), at, from_end, left, ..tab }, false)
+        })
     }
     /// Reads the book of a tab again as it is given now: for a picture that
     /// came into its folder, or from another place.
@@ -1580,7 +1649,7 @@ impl State {
                 }
             }
             self.add_folders(folders);
-            books.into_iter().for_each(|(path, at)| self.open_at(&path, at, false))
+            books.into_iter().for_each(|(path, at)| self.open_at(&path, at, None, false))
         })
     }
     pub fn close(self, id: u64) {

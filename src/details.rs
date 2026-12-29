@@ -82,7 +82,7 @@ pub fn details(h: Shelf) -> View {
                             .gap_2()
                             .child(ui::text_button("開く", None, true, move || {
                                 if let Some(path) = path() {
-                                    s.open(&path, false)
+                                    h.open(&path, false)
                                 }
                             }))
                             .child(ui::tool(

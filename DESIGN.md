@@ -122,6 +122,27 @@ Dragging the strip takes the window out and goes on moving it; Win with left or
 right takes it out and to that half of the screen. Leaving it any other way, Win
 with down too, puts the window back as it was, maximized or not.
 
+## From book to book
+
+Past its last page a book offers the next one of the shelf it was opened from, as that
+was then, and before its first page the one before. The offer is a card of up to 360
+points, low in the middle and clear of the bar: the name, cut around its volume, and what
+to do. Turning again goes there, and so does a press on the card. It stays for 4 seconds,
+longer under the pointer, and goes at once when a page is turned. A turn within 300 ms of
+the last is part of the same go and never leaves the book; nor does a key held down.
+Backwards the book before shows its last page. The card is no stop of Tab: the keys that
+turn the pages go there.
+
+The buttons at the ends of the slider go there from any page, each on the side the pages
+turn to: the next book is on the left in one read right to left. They are off where there
+is none, and then the key and turning say "最後の本です" or "最初の本です" in a card as wide
+as that. The other book takes the place of this one in its tab, unless it has a tab of its
+own, which shows instead. Gone back to in the same tab, a book is at the page it was left
+at. Books passed this way are not closed tabs. A book that does not open has both buttons
+beside the others.
+
+A book not opened from a shelf has those of its folder beside it, by name.
+
 ## Shortcuts
 
 A 600 point dialog over the window lists every command under where it works.
@@ -145,6 +166,9 @@ of the keyboard in use. No shortcut runs while the dialog is open.
 - Turning a page: instant, on purpose. It is the most repeated act in the
   app, and any transition delays reading. The page before stays until the
   next is ready, so nothing flashes.
+- The offer of the next book: comes as the card of a move, and goes at once, as an answer
+  to a turn. Its wash under the pointer and a press is color over 120 ms.
+- Going to another book: at once, with the spinner of opening a book if it takes long.
 - Selected segment: the raised option fades over 120 ms.
 - Covers: fade in over 180 ms once made; instant under reduced motion.
 - Choosing books: the marks and the line around a chosen cover fade over
