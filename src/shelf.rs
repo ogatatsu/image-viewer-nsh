@@ -406,7 +406,12 @@ fn books(h: Shelf) -> View {
             untracked(settle)
         }
     });
-    // And from the search.
+    // The search takes it from covers still waiting for it.
+    h.search.on_focus_in(move || {
+        keeps.set(false);
+        focus_to.set(None)
+    });
+    // And they take it from the search when asked.
     let asked = Cell::new(h.to_covers.get_untracked());
     effect(move || {
         let n = h.to_covers.get();
@@ -683,12 +688,22 @@ fn cell(
         file.with(|f| f.as_ref().and_then(|f| s.covers.with(|c| c.get(f).copied())))
     });
     let handle = element_ref();
+    let focused = signal(false);
     handle.on_focus_in(move || {
+        focused.set(true);
         focus_to.set(None);
         current.set(at.index())
     });
+    handle.on_focus_out(move || focused.set(false));
     effect(move || {
         if focus_to.get() == Some(at.index()) {
+            // It has it already, and will not be told of it again. Left
+            // waiting, it would go to the next cover made in this place,
+            // from the search that brought that one.
+            if focused.get_untracked() {
+                focus_to.set(None);
+                return;
+            }
             // `reveal` scrolls: the focus would again, for a margin of its own.
             handle.focus_in_place()
         }
