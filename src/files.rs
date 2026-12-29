@@ -86,7 +86,12 @@ pub fn cards(s: State) -> impl IntoElement {
         // At once if the window waits for it.
         .child(when(move || at_bin.get() && (slow.get() || s.closing.get()), move || {
             dynamic(move || {
-                let mut text = format!("{}冊をごみ箱へ移しています。", s.deleting.get_untracked());
+                let many = s.deleting.get_untracked();
+                let mut text = if s.restoring.get_untracked() {
+                    format!("{many}冊をごみ箱から戻しています。")
+                } else {
+                    format!("{many}冊をごみ箱へ移しています。")
+                };
                 if s.closing.get() {
                     text += "終わると閉じます。"
                 }
@@ -202,7 +207,7 @@ fn notice(s: State, n: Notice) -> impl IntoElement {
     handle.on_focus_out(move || within.set(false));
     let undo = n.can_undo().then(|| {
         ui::text_button("元に戻す", Some(Glyph::Undo), false, move || {
-            s.undo_move();
+            s.undo();
             // The button goes with the focus it had.
             if s.active.get_untracked().is_none() {
                 s.here().back.update(|n| *n += 1)
@@ -310,7 +315,7 @@ fn row(entry: Memo<Option<Entry>>) -> View {
             entry.with(|e| match e {
                 Some(Entry { why: Some(_), .. }) => Glyph::Alert,
                 Some(Entry { act: Act::Move, .. }) | None => Glyph::Move,
-                Some(Entry { act: Act::Undo, .. }) => Glyph::Undo,
+                Some(Entry { act: Act::Undo | Act::Restore, .. }) => Glyph::Undo,
                 Some(Entry { act: Act::Delete, .. }) => Glyph::Trash,
             })
         },
@@ -324,6 +329,8 @@ fn row(entry: Memo<Option<Entry>>) -> View {
                 (Act::Undo, Some(_)) => "元の場所へ戻せませんでした",
                 (Act::Delete, None) => "ごみ箱へ移しました",
                 (Act::Delete, Some(_)) => "削除できませんでした",
+                (Act::Restore, None) => "ごみ箱から元の場所へ戻しました",
+                (Act::Restore, Some(_)) => "ごみ箱から戻せませんでした",
             }
             .into())
         },

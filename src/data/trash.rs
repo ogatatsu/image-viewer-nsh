@@ -1,5 +1,6 @@
-//! Taking books off the disk: into the Recycle Bin or not at all.
+//! Taking books off the disk: into the Recycle Bin or not at all, and back.
 use super::archive::{self, volume};
+use super::moving::{self, Error};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
@@ -71,6 +72,37 @@ impl Failure {
             Self::Away => "ドライブがつながっていません。つなぎ直してから、もう一度お試しください。",
             Self::Changed => "確認している間にファイルの中身が変わったため、削除を中止しました。もう一度お試しください。",
             Self::Other => "ほかのアプリで開いているか、削除する権限がない可能性があります。",
+        }
+    }
+}
+
+/// The files of a deleted book: where each was, and where it is in the bin.
+/// None if that is not known.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Binned(Vec<(PathBuf, PathBuf)>);
+impl Binned {
+    pub fn can_restore(&self) -> bool {
+        !self.0.is_empty()
+    }
+}
+/// Why a book stayed in the bin.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Kept {
+    /// It is not there any more.
+    Gone,
+    /// Something has its name where it was.
+    Taken,
+    /// Its drive is not connected.
+    Away,
+    Other,
+}
+impl Kept {
+    pub fn why(self) -> &'static str {
+        match self {
+            Self::Gone => "ごみ箱にファイルが見つかりません。すでに元に戻したか、ごみ箱を空にした可能性があります。",
+            Self::Taken => "元の場所に同じ名前のファイルかフォルダがあります。削除した本はごみ箱に残っています。",
+            Self::Away => "ドライブがつながっていません。つなぎ直してから、Windowsのごみ箱で元に戻してください。",
+            Self::Other => "ほかのアプリで開いているか、元の場所に書き込む権限がない可能性があります。削除した本はごみ箱に残っています。",
         }
     }
 }
@@ -196,7 +228,7 @@ pub(super) fn volumes(book: &Path) -> Result<Vec<PathBuf>, Held> {
 
 /// Moves the files of each plan to the Recycle Bin; what became of each, in
 /// their order. Blocks.
-pub fn recycle(plans: Vec<Plan>) -> Vec<Result<(), Failure>> {
+pub fn recycle(plans: Vec<Plan>) -> Vec<Result<Binned, Failure>> {
     let count = plans.len();
     // The shell wants an apartment of its own, so a thread of its own.
     let work = std::thread::spawn(move || {
@@ -204,6 +236,53 @@ pub fn recycle(plans: Vec<Plan>) -> Vec<Result<(), Failure>> {
         plans.iter().map(one).collect()
     });
     work.join().unwrap_or_else(|_| vec![Err(Failure::Other); count])
+}
+/// Puts the files of each book back where they were, all of a book or none;
+/// what became of each, in their order. Nothing is written over. Blocks.
+pub fn restore(books: &[Binned]) -> Vec<Result<(), Kept>> {
+    books.iter().map(put_back).collect()
+}
+fn put_back(Binned(files): &Binned) -> Result<(), Kept> {
+    if files.is_empty() {
+        return Err(Kept::Gone);
+    }
+    let step = || {
+        for (_, bin) in files {
+            match is_there(bin) {
+                Ok(true) => {}
+                Ok(false) => return Err(Error::For(moving::Failure::Gone)),
+                Err(Failure::Away) => return Err(Error::For(moving::Failure::Away)),
+                Err(_) => return Err(Error::Refused),
+            }
+        }
+        for folder in files.iter().filter_map(|(was, _)| was.parent()) {
+            std::fs::create_dir_all(folder).map_err(|_| Error::Refused)?
+        }
+        moving::all_or_none(
+            files,
+            |(was, bin)| moving::rename(bin, was),
+            |(was, bin)| moving::rename(was, bin),
+        )
+    };
+    moving::insist(step).map_err(|e| match e.into() {
+        moving::Failure::Gone => Kept::Gone,
+        moving::Failure::Taken => Kept::Taken,
+        moving::Failure::Away => Kept::Away,
+        _ => Kept::Other,
+    })?;
+    for note in files.iter().filter_map(|(_, bin)| note_of(bin)) {
+        if let Err(e) = std::fs::remove_file(&note) {
+            log::info!("{}: {e}", note.display())
+        }
+    }
+    Ok(())
+}
+/// The file in which the system keeps where one in its bin, `$R…`, was:
+/// `$I…` beside it. Left alone, the bin would list what is not there.
+fn note_of(bin: &Path) -> Option<PathBuf> {
+    let name = bin.file_name()?.to_str()?.strip_prefix("$R")?;
+    let of_system = bin.components().any(|c| c.as_os_str().eq_ignore_ascii_case("$Recycle.Bin"));
+    of_system.then(|| bin.with_file_name(format!("$I{name}")))
 }
 /// Whether a file is there. One whose whole drive is missing is not gone.
 pub(super) fn is_there(file: &Path) -> Result<bool, Failure> {
@@ -218,8 +297,9 @@ pub(super) fn is_there(file: &Path) -> Result<bool, Failure> {
         Err(_) => Err(Failure::Other),
     }
 }
-fn one(plan: &Plan) -> Result<(), Failure> {
+fn one(plan: &Plan) -> Result<Binned, Failure> {
     let mut last = Ok(());
+    let (mut tried, mut gone) = (vec![], vec![]);
     // A page of it may still be being read.
     for wait in [0, 300, 1000] {
         std::thread::sleep(Duration::from_millis(wait));
@@ -237,7 +317,8 @@ fn one(plan: &Plan) -> Result<(), Failure> {
             if e == Failure::Other { continue } else { break }
         }
         if left.is_empty() {
-            return Ok(());
+            last = Ok(());
+            break;
         }
         if plan.unsure {
             return Err(Failure::Other);
@@ -245,20 +326,30 @@ fn one(plan: &Plan) -> Result<(), Failure> {
         last = match STAND_IN.get() {
             Some(bin) => left.iter().try_for_each(|f| {
                 let to = bin.join(f.file_name().unwrap_or_default());
-                std::fs::rename(f, to).map_err(|_| Failure::Other)
+                std::fs::rename(f, &to).map_err(|_| Failure::Other)?;
+                gone.push((f.clone(), to));
+                Ok(())
             }),
-            None => shell::recycle(&left),
+            None => shell::recycle(&left, &mut gone),
         };
+        tried.extend(left);
         if last != Err(Failure::Other) {
             break;
         }
     }
-    last
+    last?;
+    // Half a book is not to come back as if it were all of it.
+    if let Some(lost) = tried.iter().find(|f| !gone.iter().any(|(was, _)| was == *f)) {
+        log::warn!("not known where in the bin: {}", lost.display());
+        gone.clear()
+    }
+    Ok(Binned(gone))
 }
 
 mod shell {
     use super::Failure;
-    use std::cell::Cell;
+    use std::cell::{Cell, RefCell};
+    use std::os::windows::ffi::OsStringExt;
     use std::path::PathBuf;
     use std::rc::Rc;
     use windows::Win32::Foundation::E_ABORT;
@@ -282,13 +373,26 @@ mod shell {
         }
     }
 
+    fn path_of(item: &IShellItem) -> Result<PathBuf> {
+        // SAFETY: the string is the caller's to free, once copied.
+        unsafe {
+            let name = item.GetDisplayName(SIGDN_FILESYSPATH)?;
+            let path = std::ffi::OsString::from_wide(name.as_wide()).into();
+            CoTaskMemFree(Some(name.0.cast()));
+            Ok(path)
+        }
+    }
+
     /// Stops the deletion of anything the shell would not put in the bin.
     /// It says so only here: asked not to confirm, it would delete a file on
-    /// a network drive for good without a word.
+    /// a network drive for good without a word. And notes where in the bin
+    /// the file went. One for each file.
     #[implement(IFileOperationProgressSink)]
     struct OnlyToBin {
         refused: Rc<Cell<bool>>,
         failed: Rc<Cell<bool>>,
+        file: PathBuf,
+        gone: Rc<RefCell<Vec<(PathBuf, PathBuf)>>>,
     }
     impl IFileOperationProgressSink_Impl for OnlyToBin_Impl {
         fn PreDeleteItem(&self, flags: u32, _: Ref<IShellItem>) -> Result<()> {
@@ -298,9 +402,11 @@ mod shell {
             }
             Ok(())
         }
-        fn PostDeleteItem(&self, _: u32, _: Ref<IShellItem>, done: HRESULT, _: Ref<IShellItem>) -> Result<()> {
+        fn PostDeleteItem(&self, _: u32, _: Ref<IShellItem>, done: HRESULT, bin: Ref<IShellItem>) -> Result<()> {
             if done.is_err() {
                 self.failed.set(true)
+            } else if let Some(Ok(bin)) = bin.as_ref().map(path_of) {
+                self.gone.borrow_mut().push((self.file.clone(), bin))
             }
             Ok(())
         }
@@ -348,10 +454,22 @@ mod shell {
         }
     }
 
-    pub fn recycle(files: &[PathBuf]) -> std::result::Result<(), Failure> {
+    /// Adds to `gone` where each file was and is, whatever became of others.
+    pub fn recycle(
+        files: &[PathBuf],
+        gone: &mut Vec<(PathBuf, PathBuf)>,
+    ) -> std::result::Result<(), Failure> {
         let (refused, failed) = (Rc::new(Cell::new(false)), Rc::new(Cell::new(false)));
-        let sink: IFileOperationProgressSink =
-            OnlyToBin { refused: refused.clone(), failed: failed.clone() }.into();
+        let went = Rc::new(RefCell::new(vec![]));
+        let sink = |file: &PathBuf| -> IFileOperationProgressSink {
+            OnlyToBin {
+                refused: refused.clone(),
+                failed: failed.clone(),
+                file: file.clone(),
+                gone: went.clone(),
+            }
+            .into()
+        };
         let run = || -> Result<bool> {
             // SAFETY: COM objects made and used on this thread alone, in the
             // apartment `recycle` above entered.
@@ -370,13 +488,14 @@ mod shell {
                 for file in files {
                     let name = HSTRING::from(file.as_path());
                     let item: IShellItem = SHCreateItemFromParsingName(&name, None)?;
-                    operation.DeleteItem(&item, &sink)?;
+                    operation.DeleteItem(&item, &sink(file))?;
                 }
                 operation.PerformOperations()?;
                 Ok(!operation.GetAnyOperationsAborted()?.as_bool())
             }
         };
         let done = run();
+        gone.append(&mut went.borrow_mut());
         if refused.get() {
             return Err(Failure::NoBin);
         }
@@ -456,7 +575,7 @@ pub mod tests {
         };
         let gone = tempfile::tempdir().unwrap().path().join("gone.zip");
         let plans = vec![plan(&away.join("a/b.zip"), &[]), plan(&gone, &[])];
-        assert_eq!(recycle(plans), [Err(Failure::Away), Ok(())]);
+        assert_eq!(recycle(plans), [Err(Failure::Away), Ok(Binned::default())]);
     }
     #[test]
     fn what_was_put_in_a_file_s_place_is_not_deleted() {
@@ -470,8 +589,58 @@ pub mod tests {
         std::fs::write(at("a/2.jpg"), "new picture").unwrap();
         std::fs::write(at("b.zip"), "new book").unwrap();
         std::fs::remove_file(at("c.zip")).unwrap();
-        assert_eq!(recycle(plans.into()), [Err(Failure::Changed), Err(Failure::Changed), Ok(())]);
+        assert_eq!(recycle(plans.into()), [Err(Failure::Changed), Err(Failure::Changed), Ok(Binned::default())]);
         assert!(at("a/1.jpg").exists() && at("a/2.jpg").exists() && at("b.zip").exists());
+    }
+    /// Through this computer's own bin, which is left as it was.
+    #[test]
+    #[ignore = "uses the real Recycle Bin"]
+    fn books_come_back_from_the_bin() {
+        let dir = tempfile::tempdir().unwrap();
+        let at = |p: &str| dir.path().join(p);
+        std::fs::create_dir(at("絵")).unwrap();
+        for p in ["絵/1.jpg", "絵/2.jpg", "本.zip", "別.zip"] {
+            std::fs::write(at(p), p).unwrap();
+        }
+        for (name, part) in [("x.part1.rar", 0), ("x.part2.rar", 1)] {
+            std::fs::write(at(name), rar(Some(part))).unwrap();
+        }
+        let books = ["絵", "本.zip", "x.part1.rar", "別.zip"];
+        let done = recycle(books.iter().map(|p| plan(&at(p), &[])).collect());
+        let binned: Vec<_> = done.into_iter().map(|d| d.unwrap()).collect();
+        assert_eq!(binned.iter().map(|b| b.0.len()).collect::<Vec<_>>(), [1, 1, 2, 1], "{binned:?}");
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+        let notes: Vec<_> = binned.iter().flat_map(|b| &b.0).map(|(_, b)| note_of(b).unwrap()).collect();
+        assert!(notes.iter().all(|n| n.exists()), "{notes:?}");
+        // Another has the name of one meanwhile.
+        std::fs::write(at("別.zip"), "new").unwrap();
+        assert_eq!(restore(&binned), [Ok(()), Ok(()), Ok(()), Err(Kept::Taken)]);
+        assert_eq!(std::fs::read_to_string(at("別.zip")).unwrap(), "new");
+        assert_eq!(std::fs::read_to_string(at("絵/2.jpg")).unwrap(), "絵/2.jpg");
+        assert_eq!(std::fs::read_to_string(at("本.zip")).unwrap(), "本.zip");
+        assert!(at("x.part1.rar").exists() && at("x.part2.rar").exists());
+        std::fs::remove_file(at("別.zip")).unwrap();
+        assert_eq!(restore(&binned[3..]), [Ok(())]);
+        assert_eq!(restore(&binned[3..]), [Err(Kept::Gone)]);
+        assert!(!notes.iter().any(|n| n.exists()));
+    }
+    #[test]
+    fn a_book_comes_back_whole_or_not_at_all() {
+        let (dir, bin) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let files: Vec<_> =
+            ["a/1.rar", "a/2.rar"].iter().map(|p| dir.path().join(p)).zip(["1", "2"].map(|p| bin.path().join(p))).collect();
+        files.iter().for_each(|(_, bin)| std::fs::write(bin, "old").unwrap());
+        let book = [Binned(files.clone())];
+        // Its folder is gone too, and is made again.
+        std::fs::create_dir(dir.path().join("a")).unwrap();
+        std::fs::write(&files[1].0, "new").unwrap();
+        assert_eq!(restore(&book), [Err(Kept::Taken)]);
+        assert!(!files[0].0.exists() && files[0].1.exists());
+        std::fs::remove_dir_all(dir.path().join("a")).unwrap();
+        assert_eq!(restore(&book), [Ok(())]);
+        assert!(files.iter().all(|(was, bin)| was.exists() && !bin.exists()));
+        assert_eq!(restore(&book), [Err(Kept::Gone)]);
+        assert_eq!(restore(&[Binned::default()]), [Err(Kept::Gone)]);
     }
     #[test]
     fn two_split_archives_of_one_name_stay_apart() {

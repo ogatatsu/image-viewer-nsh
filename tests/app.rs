@@ -1809,6 +1809,62 @@ fn a_deleted_book_is_in_the_history() -> Test {
     app.wait_for("ごみ箱へ移しました")?;
     app.wait_for("消す本")
 }
+#[test]
+fn a_deleted_book_comes_back_with_its_tab_and_its_star() -> Test {
+    bin();
+    let library = tempfile::tempdir().unwrap();
+    for (name, pages) in [("戻す甲", 3), ("戻す乙", 5)] {
+        zip(&library.path().join(format!("{name}.zip")), &vec![(70, 100); pages]);
+    }
+    let at = library.path().join("戻す乙.zip");
+    let mut app = shelf_of(library.path(), "label:戻す乙")?;
+    app.answer_dialogs_myself();
+    open(&mut app, "label:戻す乙")?;
+    app.wait_for("1 / 5")?;
+    app.press_key("b")?;
+    app.press_key("left")?;
+    app.wait_for("2-3 / 5")?;
+    app.press_key("delete")?;
+    answer(&mut app, "「戻す乙」を削除しますか？", "ごみ箱へ移す")?;
+    app.wait_for("「戻す乙」をごみ箱へ移しました")?;
+    app.wait_for_gone("label:戻す乙", SOON)?;
+    assert!(!at.exists());
+    app.press("元に戻す")?;
+    app.wait_for("「戻す乙」を元の場所へ戻しました")?;
+    app.wait_for_gone("元に戻す", SOON)?;
+    assert!(at.exists());
+    app.wait_for("2-3 / 5")?;
+    app.press("本棚")?;
+    app.press("お気に入り")?;
+    app.wait_for("label:戻す乙")?;
+    app.press("label:移動と削除の履歴…")?;
+    app.wait_for("ごみ箱から元の場所へ戻しました")
+}
+#[test]
+fn deleted_books_come_back_but_not_over_another() -> Test {
+    bin();
+    let library = tempfile::tempdir().unwrap();
+    let at = |n: &str| library.path().join(n);
+    for name in ["重なる甲.zip", "重なる乙.zip"] {
+        zip(&at(name), &[(70, 100); 2]);
+    }
+    let mut app = shelf_of(library.path(), "label:重なる甲")?;
+    app.answer_dialogs_myself();
+    app.press_key("ctrl+a")?;
+    app.wait_for("2冊を選択中")?;
+    app.press_key("delete")?;
+    answer(&mut app, "2冊を削除しますか？", "ごみ箱へ移す")?;
+    app.wait_for("2冊をごみ箱へ移しました")?;
+    std::fs::write(at("重なる乙.zip"), "new").unwrap();
+    app.press("元に戻す")?;
+    says(&mut app, "元の場所に同じ名前のファイルかフォルダがあります。")?;
+    answer(&mut app, "1冊をごみ箱から戻せませんでした", "閉じる")?;
+    app.wait_for("「重なる甲」を元の場所へ戻しました")?;
+    app.wait_for("label:重なる甲")?;
+    assert!(at("重なる甲.zip").exists());
+    assert_eq!(std::fs::read(at("重なる乙.zip")).unwrap(), b"new");
+    Ok(())
+}
 /// A deletion that waits for a file in use, with the window told to close.
 fn closing_on_a_deletion() -> Result<(tempfile::TempDir, std::fs::File, Headless), String> {
     use std::os::windows::fs::OpenOptionsExt;

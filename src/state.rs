@@ -5,7 +5,7 @@ use crate::data::loader::Loader;
 use crate::data::moving::{self, Job};
 use crate::data::store::{self, Favorites, Paths, Record, Reading, Settings, Trouble, Turns};
 use crate::data::thumbs::{self, Thumbs};
-use crate::data::trash::{self, Failure, Plan};
+use crate::data::trash::{self, Binned, Failure, Kept as InBin, Plan};
 use crate::data::archive;
 use crate::keys::{self, Action, Changes};
 use crate::reader::Reader;
@@ -70,6 +70,7 @@ struct Kept {
     scans: async_channel::Sender<Scan>,
     /// The books, and the shelf they were chosen on.
     deletes: async_channel::Sender<(Vec<Item>, Option<u64>)>,
+    restores: async_channel::Sender<Rc<Deletion>>,
     moves: async_channel::Sender<Move>,
     /// The move under way, to call it off.
     job: Arc<Job>,
@@ -98,6 +99,21 @@ struct Move {
     /// It takes back the last one.
     undo: bool,
 }
+/// Books that were deleted, and what goes back with them.
+struct Deletion {
+    books: Vec<Gone>,
+    /// Their tabs, each with its place and at the page it showed.
+    open: Vec<(usize, Tab)>,
+    /// The tab shown before, and the one after.
+    was: Option<u64>,
+    is: Option<u64>,
+}
+struct Gone {
+    book: Item,
+    bin: Binned,
+    /// It was on the shelf, not of a folder that is not registered.
+    on_shelf: bool,
+}
 /// Books whose new folder is being chosen.
 #[derive(Clone)]
 pub struct Pick {
@@ -116,17 +132,24 @@ pub struct Progress {
     pub undo: bool,
     pub stopping: bool,
 }
-/// What the last move came to.
+/// What the last move or deletion came to.
 #[derive(Clone)]
 pub struct Notice {
     pub id: u64,
     pub text: String,
+    back: Back,
+}
+/// What "undo" does.
+#[derive(Clone)]
+enum Back {
+    Nothing,
     /// The books moved, each on its way back.
-    back: Rc<Vec<Trip>>,
+    Move(Rc<Vec<Trip>>),
+    Restore(Rc<Deletion>),
 }
 impl Notice {
     pub fn can_undo(&self) -> bool {
-        !self.back.is_empty()
+        !matches!(self.back, Back::Nothing)
     }
 }
 struct Scan {
@@ -165,8 +188,10 @@ pub struct State {
     /// The dialog that asks where books are to go.
     pub picking: Signal<Option<Pick>>,
     pub moving: Signal<Option<Progress>>,
-    /// How many books are on their way to the Recycle Bin.
+    /// How many books are on their way to the Recycle Bin, or back.
     pub deleting: Signal<usize>,
+    /// They are on their way back.
+    pub restoring: Signal<bool>,
     pub notice: Signal<Option<Notice>>,
     /// The dialog that lists what was done to the files.
     pub history_open: Signal<bool>,
@@ -350,6 +375,7 @@ impl State {
         let (scans, scanned) = async_channel::unbounded::<Scan>();
         let (outside, to_open) = async_channel::unbounded::<Outside>();
         let (moves, to_move) = async_channel::unbounded::<Move>();
+        let (restores, to_restore) = async_channel::unbounded::<Rc<Deletion>>();
         let (deletes, to_delete) = async_channel::unbounded::<(Vec<Item>, Option<u64>)>();
         // Earlier versions kept how far a book was read: that is not to stay.
         let old = std::fs::read_to_string(paths.reading()).is_ok_and(|r| r.contains("\"pages\""));
@@ -379,6 +405,7 @@ impl State {
             picking: signal_with(None, SignalEquals::Never),
             moving: signal(None),
             deleting: signal(0),
+            restoring: signal(false),
             notice: signal_with(None, SignalEquals::Never),
             history_open: signal(false),
             logged: signal(0),
@@ -408,6 +435,7 @@ impl State {
                 save,
                 scans,
                 deletes,
+                restores,
                 moves,
                 job: Arc::default(),
                 outside,
@@ -463,6 +491,12 @@ impl State {
         spawn(async move {
             while let Ok((books, from)) = to_delete.recv().await {
                 s.ask_and_delete(books, from).await;
+                s.busy.set(false)
+            }
+        });
+        spawn(async move {
+            while let Ok(gone) = to_restore.recv().await {
+                s.restore(&gone).await;
                 s.busy.set(false)
             }
         });
@@ -845,9 +879,11 @@ impl State {
         let open: Vec<_> = open.into_iter().map(|(place, tab)| (place, self.at_page(tab))).collect();
         let active = self.active.get_untracked();
         batch(|| {
+            self.notice.set(None);
             self.deleting.set(books.len());
             open.iter().for_each(|(_, t)| self.take_away(t.id))
         });
+        let is = self.active.get_untracked();
         let done = blocking(move || trash::recycle(plans)).await;
         let done = done.unwrap_or_else(|_| vec![Err(Failure::Other); books.len()]);
         let entries = books.iter().zip(&done).map(|(b, d)| Entry {
@@ -855,13 +891,22 @@ impl State {
             act: Act::Delete,
             from: b.path.clone(),
             to: None,
-            why: d.err().map(|f| f.why().into()),
+            why: d.as_ref().err().map(|f| f.why().into()),
         });
         self.log(entries.collect()).await;
         let gone: HashSet<_> =
             books.iter().zip(&done).filter(|(_, d)| d.is_ok()).map(|(b, _)| b.path.clone()).collect();
         let failed: Vec<_> =
-            books.iter().zip(&done).filter_map(|(b, d)| Some((b, d.err()?))).collect();
+            books.iter().zip(&done).filter_map(|(b, d)| Some((b, *d.as_ref().err()?))).collect();
+        let deleted: Vec<_> = books
+            .iter()
+            .zip(&done)
+            .filter_map(|(b, d)| {
+                let on_shelf = self.items.with_untracked(|i| i.iter().any(|i| i.path == b.path));
+                Some(Gone { book: b.clone(), bin: d.as_ref().ok()?.clone(), on_shelf })
+            })
+            .collect();
+        let mut closed = vec![];
         batch(|| {
             self.items.update(|i| {
                 *i = Rc::new(i.iter().filter(|i| !gone.contains(&i.path)).cloned().collect())
@@ -875,6 +920,7 @@ impl State {
             for (place, tab) in open {
                 if !failed.iter().any(|(b, _)| same(&b.path, &tab.path)) {
                     less += 1;
+                    closed.push((place, tab));
                     continue;
                 }
                 let shown = active == Some(tab.id);
@@ -908,6 +954,96 @@ impl State {
                 .show()
                 .await;
         }
+        let text = match &deleted[..] {
+            _ if self.closing.get_untracked() => return,
+            [] => return,
+            [one] => format!("「{}」をごみ箱へ移しました", one.book.name),
+            many => format!("{}冊をごみ箱へ移しました", many.len()),
+        };
+        let back = if deleted.iter().any(|d| d.bin.can_restore()) {
+            Back::Restore(Rc::new(Deletion { books: deleted, open: closed, was: active, is }))
+        } else {
+            Back::Nothing
+        };
+        self.notice.set(Some(Notice { id: self.next_id(), text, back }))
+    }
+    /// Takes the books of the last deletion out of the Recycle Bin, with
+    /// their tabs. What is remembered of them was never forgotten.
+    async fn restore(self, Deletion { books, open, was, is }: &Deletion) {
+        batch(|| {
+            self.restoring.set(true);
+            self.deleting.set(books.len())
+        });
+        let bins: Vec<_> = books.iter().map(|b| b.bin.clone()).collect();
+        let done = blocking(move || trash::restore(&bins)).await;
+        let done = done.unwrap_or_else(|_| vec![Err(InBin::Other); books.len()]);
+        let entries = books.iter().zip(&done).map(|(b, d)| Entry {
+            at: now(),
+            act: Act::Restore,
+            from: b.book.path.clone(),
+            to: None,
+            why: d.err().map(|f| f.why().into()),
+        });
+        self.log(entries.collect()).await;
+        let back: Vec<_> = books.iter().zip(&done).filter(|(_, d)| d.is_ok()).map(|(b, _)| b).collect();
+        let failed: Vec<_> =
+            books.iter().zip(&done).filter_map(|(b, d)| Some((&b.book, d.err()?))).collect();
+        // A scan under way may not have seen them.
+        self.rescan();
+        batch(|| {
+            // Their thumbnails may have been removed: they are looked for again.
+            let covers: Vec<_> = back.iter().map(|b| self.cover_file(&b.book)).collect();
+            self.covers.update(|c| covers.iter().for_each(|f| { c.remove(f); }));
+            self.items.update(|items| {
+                let new = back.iter().filter(|b| b.on_shelf).map(|b| &b.book);
+                let new: Vec<_> = new.filter(|b| !items.iter().any(|i| i.path == b.path)).collect();
+                *items = Rc::new(items.iter().chain(new).cloned().collect())
+            });
+            // Shown again if nothing else was chosen since.
+            let stayed = self.active.get_untracked() == *is;
+            let mut less = 0;
+            for (place, tab) in open {
+                let is_back = back.iter().any(|b| same(&b.book.path, &tab.path));
+                // It may have been opened again before this one was.
+                if !is_back || self.tabs.with_untracked(|t| t.iter().any(|t| same(&t.path, &tab.path))) {
+                    less += 1;
+                    continue;
+                }
+                self.put_back(tab.clone(), place - less, stayed && *was == Some(tab.id))
+            }
+        });
+        // As in deleting.
+        if !failed.is_empty() {
+            self.closing.set(false)
+        }
+        batch(|| {
+            self.deleting.set(0);
+            self.restoring.set(false)
+        });
+        if !failed.is_empty() {
+            let about: Vec<_> = [InBin::Gone, InBin::Taken, InBin::Away, InBin::Other]
+                .into_iter()
+                .filter_map(|kind| {
+                    let names = failed.iter().filter(|(_, f)| *f == kind).map(|(b, _)| b.name.as_str());
+                    let names: Vec<_> = names.collect();
+                    let some = !names.is_empty();
+                    some.then(|| format!("{}\n{}", kind.why(), listed(names.into_iter(), NAMED)))
+                })
+                .collect();
+            let _ = nsh_base::alert_dialog()
+                .title(format!("{}冊をごみ箱から戻せませんでした", failed.len()))
+                .description(about.join("\n\n"))
+                .cancel("ok", "閉じる")
+                .close_on_escape(true)
+                .show()
+                .await;
+        }
+        let text = match &back[..] {
+            [] => return,
+            [one] => format!("「{}」を元の場所へ戻しました", one.book.name),
+            many => format!("{}冊を元の場所へ戻しました", many.len()),
+        };
+        self.notice.set(Some(Notice { id: self.next_id(), text, back: Back::Nothing }))
     }
 
     // Moving.
@@ -933,11 +1069,24 @@ impl State {
         let books = books.iter().map(|b| Trip { book: b.clone(), to: folder.into(), was: None }).collect();
         self.send_off(Move { books, from, undo: false })
     }
-    /// Takes the books of the last move back to where they were.
-    pub fn undo_move(self) {
+    /// Takes the books of the last move or deletion back to where they were.
+    pub fn undo(self) {
         let Some(notice) = self.notice.get_untracked() else { return };
-        if notice.can_undo() {
-            self.send_off(Move { books: notice.back.to_vec(), from: None, undo: true })
+        match notice.back {
+            Back::Nothing => {}
+            Back::Move(books) => self.send_off(Move { books: books.to_vec(), from: None, undo: true }),
+            Back::Restore(gone) => {
+                if self.busy.get_untracked() {
+                    return;
+                }
+                batch(|| {
+                    self.busy.set(true);
+                    self.notice.set(None)
+                });
+                self.kept.with(|k| {
+                    let _ = k.restores.try_send(gone);
+                })
+            }
         }
     }
     fn send_off(self, work: Move) {
@@ -970,7 +1119,7 @@ impl State {
             timer(Duration::from_millis(20)).await
         }
     }
-    /// Lets the deletion under way end, as the app is to: whether it still is
+    /// Lets the deletion under way, or the way back of one, end, as the app is to: whether it still is
     /// then, as nothing is left to tell.
     pub async fn delete_to_close(self) -> bool {
         self.closing.set(true);
@@ -1113,7 +1262,7 @@ impl State {
             (some, false) => format!("{}冊を「{}」へ移動しました", some.len(), place_of(&some[0].book)),
         };
         let text = if stopped > 0 && !back.is_empty() { format!("中止しました。{text}") } else { text };
-        let back = Rc::new(if undo { vec![] } else { back });
+        let back = if undo || back.is_empty() { Back::Nothing } else { Back::Move(Rc::new(back)) };
         self.notice.set(Some(Notice { id: self.next_id(), text, back }))
     }
     /// All that is known of a book goes with it to its new place.

@@ -84,6 +84,11 @@ called off. Closing the window during a move asks first. During a deletion it
 waits: the card says so, and the window goes once it is done, or stays to tell of
 what could not go. A book is only taken back if it still is the one that was moved.
 
+A deletion ends with the same card and the same 10 seconds: "元に戻す" takes the books
+out of the Recycle Bin, never over what has their name by now, and brings their tabs
+back at their pages. The one on screen is shown again unless another was chosen since.
+Only the last move or deletion can be taken back.
+
 What could not be saved is told of in a card too, with "もう一度保存". It stays until it
 is closed or all is saved, and comes back when a save fails again. Closing the window
 asks while something is unsaved. Cards are 12 points from the corner, over the bar a book has there.

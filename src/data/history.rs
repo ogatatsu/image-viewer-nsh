@@ -12,6 +12,8 @@ pub enum Act {
     /// A move taken back.
     Undo,
     Delete,
+    /// A deletion taken back.
+    Restore,
 }
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Entry {
@@ -20,7 +22,7 @@ pub struct Entry {
     pub act: Act,
     /// Where the book was.
     pub from: PathBuf,
-    /// Where it went, or was to go; nothing for one deleted.
+    /// Where it went, or was to go; nothing for one deleted or restored.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub to: Option<PathBuf>,
     /// Why it was not done, if so.

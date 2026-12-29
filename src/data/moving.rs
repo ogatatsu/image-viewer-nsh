@@ -325,7 +325,7 @@ pub fn weigh(books: &[(PathBuf, PathBuf)]) -> u64 {
 
 /// What the system says of a step, before it is put as a [`Failure`].
 #[derive(Debug)]
-enum Error {
+pub(super) enum Error {
     OtherDrive,
     /// In use, or not allowed: the one may pass.
     Refused,
@@ -361,7 +361,7 @@ impl From<windows::core::Error> for Error {
     }
 }
 /// Tries again for a while: a page may still be being read, or a cover made.
-fn insist(step: impl Fn() -> Result<(), Error>) -> Result<(), Error> {
+pub(super) fn insist(step: impl Fn() -> Result<(), Error>) -> Result<(), Error> {
     let mut last = Ok(());
     for wait in [0, 100, 300, 1000, 2000] {
         std::thread::sleep(Duration::from_millis(wait));
@@ -373,16 +373,16 @@ fn insist(step: impl Fn() -> Result<(), Error>) -> Result<(), Error> {
     last
 }
 /// Does a step for each piece, or for none: those done are undone.
-fn all_or_none(
-    pieces: &[Piece],
-    step: impl Fn(&Piece) -> Result<(), Error>,
-    back: impl Fn(&Piece) -> Result<(), Error>,
+pub(super) fn all_or_none<T: std::fmt::Debug>(
+    pieces: &[T],
+    step: impl Fn(&T) -> Result<(), Error>,
+    back: impl Fn(&T) -> Result<(), Error>,
 ) -> Result<(), Error> {
     for (i, piece) in pieces.iter().enumerate() {
         if let Err(e) = step(piece) {
             for done in pieces[..i].iter().rev() {
                 if let Err(e) = back(done) {
-                    log::warn!("not put back: {}: {e:?}", done.from.display())
+                    log::warn!("not put back: {done:?}: {e:?}")
                 }
             }
             return Err(e);
@@ -412,7 +412,7 @@ fn wide(path: &Path) -> HSTRING {
     HSTRING::from(long.as_os_str())
 }
 /// Unlike the standard library's, never over what is there.
-fn rename(from: &Path, to: &Path) -> Result<(), Error> {
+pub(super) fn rename(from: &Path, to: &Path) -> Result<(), Error> {
     // SAFETY: both are strings that outlive the call.
     unsafe { MoveFileExW(&wide(from), &wide(to), MOVE_FILE_FLAGS(0)) }.map_err(|e| {
         log::info!("{} to {}: {e}", from.display(), to.display());
