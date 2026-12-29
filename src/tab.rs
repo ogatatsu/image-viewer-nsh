@@ -27,6 +27,8 @@ pub struct Shelf {
     pub back: Signal<u64>,
     /// Whether there is room for the details beside the covers.
     pub roomy: Signal<bool>,
+    /// Whether there is room for the names of all the bar's buttons.
+    pub wide: Signal<bool>,
     /// Presses choose books.
     pub choosing: Signal<bool>,
     /// The books chosen; those a search or another folder hides are not
@@ -57,6 +59,7 @@ impl Shelf {
             to_covers: signal(0),
             back: signal(0),
             roomy: signal(false),
+            wide: signal(true),
             choosing: signal(false),
             chosen: signal_with(HashSet::new(), SignalEquals::Never),
             start: signal(None),
@@ -191,10 +194,23 @@ impl Shelf {
     pub fn delete_chosen(self) {
         self.state.delete(untracked(|| self.chosen_shown()), Some(self.id))
     }
-    /// Lets go of books that were deleted. Choosing is done once all of those
-    /// chosen here to be deleted are gone, or none is left.
+    /// Asks where the chosen books are to go.
+    pub fn move_chosen(self) {
+        self.state.pick(untracked(|| self.chosen_shown()), Some(self.id))
+    }
+    /// A chosen book is still chosen in its new place.
+    pub fn follow(self, old: &Path, new: &Path) {
+        if self.chosen.with_untracked(|c| c.contains(old)) {
+            self.chosen.update(|c| {
+                c.remove(old);
+                c.insert(new.into());
+            })
+        }
+    }
+    /// Lets go of books that were deleted, or moved from here. Choosing is done once all of those
+    /// chosen here are gone, or none is left.
     pub fn forget(self, gone: &HashSet<PathBuf>, done: bool) {
-        // Deleting a book that was not chosen leaves the choice alone.
+        // Doing that to a book that was not chosen leaves the choice alone.
         if self.chosen.with_untracked(|c| gone.iter().any(|p| c.contains(p))) {
             self.chosen.update(|c| c.retain(|p| !gone.contains(p)));
             if done || self.chosen.with_untracked(|c| c.is_empty()) {

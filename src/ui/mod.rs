@@ -48,6 +48,12 @@ pub mod size {
     pub const TOOLTIP: f32 = 280.;
     pub const DIALOG: f32 = 600.;
     pub const DIALOG_TALL: f32 = 680.;
+    /// One that asks for one thing.
+    pub const DIALOG_SMALL: f32 = 440.;
+    /// What is said in a corner of the window.
+    pub const CARD: f32 = 360.;
+    /// A row of two lines.
+    pub const ROW_TALL: f32 = 48.;
     /// A row of a list of settings.
     pub const ROW: f32 = 36.;
     /// What waits for a key.
@@ -137,7 +143,9 @@ pub enum Glyph {
     Folder,
     FolderPlus,
     Full,
+    History,
     Keyboard,
+    Move,
     Open,
     Panel,
     Plus,
@@ -162,6 +170,8 @@ pub fn icon_of(g: Glyph, size: f32, tint: impl Fn() -> AdaptiveColor + 'static) 
         Glyph::Folder => "M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z",
         Glyph::FolderPlus => "M12 10v6M9 13h6M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z",
         Glyph::Full => "M8 3H5a2 2 0 0 0-2 2v3M21 8V5a2 2 0 0 0-2-2h-3M3 16v3a2 2 0 0 0 2 2h3M16 21h3a2 2 0 0 0 2-2v-3",
+        Glyph::History => "M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8M3 3v5h5M12 7v5l4 2",
+        Glyph::Move => "M2 9V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H20a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H4a2 2 0 0 1-2-1M2 13h10M9 16l3-3-3-3",
         Glyph::Keyboard => "M4 4h16a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2M6 8h.01M10 8h.01M14 8h.01M18 8h.01M8 12h.01M12 12h.01M16 12h.01M7 16h10",
         Glyph::Open => "m6 14 1.5-2.9A2 2 0 0 1 9.24 10H20a2 2 0 0 1 1.94 2.5l-1.54 6a2 2 0 0 1-1.95 1.5H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H18a2 2 0 0 1 2 2v2",
         Glyph::Plus => "M5 12h14M12 5v14",
@@ -483,6 +493,78 @@ pub fn nav_row(
         .child(caption(note).flex_none())
 }
 
+/// A folder to choose, with the path that tells it from others of its name
+/// and why it cannot be chosen, if so.
+pub fn place_row(
+    name: String,
+    path: String,
+    note: &'static str,
+    press: impl Fn() + 'static,
+) -> ButtonElement {
+    button()
+        .accessibility_label(name.clone())
+        .accessibility_description(if note.is_empty() { path.clone() } else { format!("{note}、{path}") })
+        .w_full()
+        .h(px(ROW_TALL))
+        .px_2()
+        .gap_2()
+        .flex_row()
+        .items_center()
+        .rounded(px(RADIUS))
+        .transition_colors()
+        .duration(motion(FAST))
+        .ease_out()
+        .bg(clear)
+        .hover(|s| s.bg(|| theme().foreground.opacity(0.08)))
+        .active(|s| s.bg(pressed_bg))
+        .disabled_style(|s| s.opacity(0.5))
+        // After a press of a key or a click: Enter takes the one with it.
+        .focus(|s| ring(s))
+        .on_press(press)
+        .child(quiet_icon(Glyph::Folder))
+        .child(
+            view()
+                .flex_1()
+                .min_w_0()
+                .child(body(name).truncate())
+                .child(caption(path).truncate().text_overflow(nsh_core::EllipsizeMode::Middle)),
+        )
+        .children((!note.is_empty()).then(|| caption(note).flex_none()))
+}
+/// A line of a record: what became of a thing, when, why and where.
+pub fn log_row(
+    glyph: impl Fn() -> Glyph + 'static,
+    name: impl Fn() -> SharedString + 'static,
+    time: impl Fn() -> SharedString + 'static,
+    what: impl Fn() -> SharedString + 'static,
+    why: impl Fn() -> SharedString + Copy + 'static,
+    place: impl Fn() -> SharedString + 'static,
+) -> View {
+    view()
+        .flex_row()
+        .gap_3()
+        .px(px(INSET))
+        .py_2()
+        .border_b_1()
+        .border_color(|| theme().border)
+        .child(view().pt(px((LINE - ICON) / 2.)).child(dynamic(move || quiet_icon(glyph()))))
+        .child(
+            view()
+                .flex_1()
+                .min_w_0()
+                .child(
+                    view()
+                        .flex_row()
+                        .gap_3()
+                        .child(body(name).flex_1().min_w_0().truncate())
+                        .child(caption(time).flex_none().tabular_nums()),
+                )
+                .child(caption(what).text_color(|| theme().foreground))
+                .child(when(move || !why().is_empty(), move || caption(why)))
+                .child(caption(place)),
+        )
+}
+
 /// The slider through a book, running the way it is read.
 pub fn page_slider(
     value: impl Fn() -> f64 + 'static,
@@ -772,9 +854,40 @@ pub fn dialog(
     content: impl IntoElement,
     bar: impl IntoElement,
 ) -> impl IntoElement {
+    let content = scroll().flex_1().child(view().px(px(INSET)).py_4().child(content));
+    framed(title.into(), close, true, content, bar)
+}
+/// The same for contents that scroll by themselves, such as a list.
+pub fn list_dialog(
+    title: &'static str,
+    close: impl Fn() + Copy + 'static,
+    content: impl IntoElement,
+    bar: impl IntoElement,
+) -> impl IntoElement {
+    framed(title.into(), close, true, content, bar)
+}
+/// A small one, no taller than what it asks takes.
+pub fn small_dialog(
+    title: String,
+    close: impl Fn() + Copy + 'static,
+    content: impl IntoElement,
+    bar: impl IntoElement,
+) -> impl IntoElement {
+    let content = scroll().flex_shrink(1.).min_h_0().child(view().p_2().child(content));
+    framed(title.into(), close, false, content, bar)
+}
+fn framed(
+    title: SharedString,
+    close: impl Fn() + Copy + 'static,
+    tall: bool,
+    content: impl IntoElement,
+    bar: impl IntoElement,
+) -> impl IntoElement {
+    let frame = surface(view());
+    let frame = if tall { frame.max_w(px(DIALOG)).flex_1() } else { frame.max_w(px(DIALOG_SMALL)) };
     nsh_base::dialog()
         .animation(nsh_core::ModalAnimation::Fade)
-        .label(title)
+        .label(title.clone())
         .on_cancel(move |_: &()| close())
         .flex_1()
         .items_center()
@@ -790,11 +903,9 @@ pub fn dialog(
                 .on_press(move |_: &()| close()),
         )
         .child(
-            surface(view())
+            frame
                 .test_id("dialog")
                 .w_full()
-                .max_w(px(DIALOG))
-                .flex_1()
                 .max_h(px(DIALOG_TALL))
                 .overflow_hidden()
                 .child(
@@ -802,14 +913,61 @@ pub fn dialog(
                         .bg(clear)
                         .border_b_1()
                         .border_color(|| theme().border)
-                        .child(heading(title).flex_1())
+                        .child(heading(title).flex_1().min_w_0().truncate())
                         .child(tool(Tool::new("閉じる", Glyph::Close), close)),
                 )
-                .child(scroll().flex_1().child(view().px(px(INSET)).py_4().child(content)))
+                .child(content)
                 .child(
                     view().border_t_1().border_color(|| theme().border).py_1().child(bar),
                 ),
         )
+}
+
+/// Where cards show over the window, clear of the reader's bar.
+pub fn corner() -> View {
+    view()
+        .absolute()
+        .right(px(INSET))
+        .bottom(px(BAR + INSET))
+        .w(px(CARD))
+        .pointer_events(nsh_core::PointerEvents::BoxNone)
+        .gap_2()
+}
+/// Something said over the window without a question. `spoken` is read out
+/// as it shows; it fades while `leaving`.
+pub fn card(leaving: impl Fn() -> bool + 'static, spoken: Option<String>) -> nsh_base::ToastElement {
+    use nsh_base::ToastTransitionStatus as Status;
+    surface(nsh_base::toast())
+        .role(Some(AccessibilityRole::Status))
+        .accessibility_label(spoken.map(SharedString::from))
+        .swipe_direction(None)
+        .transition_status(move || if leaving() { Status::Ending } else { Status::Starting })
+        .starting_class(Some("opacity-0 translate-y-2".into()))
+        .ending_class(Some("opacity-0".into()))
+        .transition_all()
+        .duration(motion(MEDIUM))
+        .ease_out()
+        .w_full()
+        .px(px(INSET))
+        .py_2()
+        .gap_1()
+}
+/// What a card says, with its buttons at the end.
+pub fn card_row() -> View {
+    view().flex_row().items_center().gap_2().min_h(px(CONTROL))
+}
+/// How far something is, from 0 to 100.
+pub fn progress(label: &'static str, value: impl Fn() -> f32 + 'static) -> impl IntoElement {
+    nsh_base::progress()
+        .accessibility_label(Some(label.into()))
+        .value(value)
+        .py_1()
+        .track_style(|s| {
+            s.h(px(4.)).rounded_full().overflow_hidden().bg(|| theme().foreground.opacity(0.18))
+        })
+        .indicator_style(|s| {
+            s.h(px(4.)).rounded_full().bg(|| theme().primary).transition_all().duration(motion(FAST))
+        })
 }
 
 /// What a surface says when it has nothing to show, and what to do then.

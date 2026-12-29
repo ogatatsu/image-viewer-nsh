@@ -61,6 +61,10 @@ fn walk(dir: &Path, depth: usize, out: &mut Found) {
             if entry.file_name().eq_ignore_ascii_case("$RECYCLE.BIN") {
                 continue;
             }
+            // A copy still being made, or what is left of one.
+            if entry.file_name().to_string_lossy().ends_with(super::moving::PART) {
+                continue;
+            }
             walk(&path, depth + 1, out);
         } else if archive::is_archive(&path) {
             if !archive::is_book(&path) {

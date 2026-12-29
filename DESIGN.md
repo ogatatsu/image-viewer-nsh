@@ -61,6 +61,27 @@ while books are chosen, as "all" is what it finds; Escape or the button in it cl
 it for the covers. Choosing is off where there are no books. As choosing begins or ends the bar's
 buttons change, and the focus one of them had goes to the covers.
 
+## Moving and history
+
+Books go to a registered folder, chosen in a 440 point dialog no taller than its
+rows. A row has the folder's name over its path, as two may share a name; one
+that cannot be chosen is dimmed and says why ("未接続", "今の場所"). The first
+other one has the focus, the arrows go between them, and choosing is the whole
+answer: there is no question after it, as the move can be taken back.
+
+What a move says is a 360 point card in the corner, clear of the reader's bar.
+While it lasts, and only after 300 ms, the card has the count, the title, a bar
+and a button to call it off. Then it says what became of it, with "元に戻す" for
+10 seconds, which stop while the pointer or the focus is on the card or a dialog
+is over it. Books that stayed are told of in an alert, by reason, and stay
+chosen. Only one move or deletion runs at a time: the buttons are off meanwhile.
+Closing the window during a move asks first.
+
+The clock beside the button that registers folders opens the history, a dialog
+as tall as the shortcuts' with a virtual list: title and time, what was done, why
+not, and from where to where. It keeps everything until it is cleared, after a
+question. In a bar under 660 points the buttons to move and delete are icons.
+
 ## Reader
 
 Pages are read right to left unless the book is set otherwise, two at a time,
@@ -113,5 +134,9 @@ of the keyboard in use. No shortcut runs while the dialog is open.
   it. Facts still being read show as "…".
 - The shortcuts dialog: fades in and out by the system's dialog motion. Chips,
   the waiting field and notes in it come at once, as answers to a press.
+- Choosing a folder, and the history: as the shortcuts dialog. The rows answer
+  hover and press with color over 120 ms, as the folders on the left do.
+- The card of a move: fades in and rises 8 points over 180 ms ease-out, fades out
+  over 180 ms; its bar follows over 120 ms. Instant under reduced motion.
 - Files dragged over the window: the drop wash fades in over 120 ms. What a
   drop would do shows once the files are looked at.

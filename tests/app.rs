@@ -1521,3 +1521,178 @@ fn full_screen_ends_with_the_window_as_it_was() -> Test {
     }
     Ok(())
 }
+
+/// Two registered folders: 甲 with books, 乙 with what `other` puts there.
+fn two_folders(other: impl Fn(&Path)) -> Result<(tempfile::TempDir, Headless), String> {
+    let dir = tempfile::tempdir().unwrap();
+    for (name, pages) in [("一", 2), ("二", 3), ("三", 4)] {
+        zip(&dir.path().join(format!("甲/{pages}{name}.zip")), &vec![(70, 100); pages]);
+    }
+    std::fs::create_dir_all(dir.path().join("乙")).unwrap();
+    other(&dir.path().join("乙"));
+    let mut app = shelf_of(&dir.path().join("甲"), "label:2一")?;
+    app.on_open_dialog(vec![dir.path().join("乙")])?;
+    app.press("フォルダを登録… >> nth=0")?;
+    app.wait_for("label:乙")?;
+    app.press("すべて")?;
+    app.wait_for("label:2一")?;
+    app.wait_for_gone("label:フォルダを調べています", Duration::from_secs(5))?;
+    Ok((dir, app))
+}
+const SOON: Duration = Duration::from_secs(5);
+
+#[test]
+fn a_book_moves_with_its_tab_and_its_star_and_comes_back() -> Test {
+    let (dir, mut app) = two_folders(|_| {})?;
+    let (from, to) = (dir.path().join("甲/3二.zip"), dir.path().join("乙/3二.zip"));
+    open(&mut app, "label:3二")?;
+    app.wait_for("1 / 3")?;
+    app.press_key("left")?;
+    app.wait_for("2-3 / 3")?;
+    app.press_key("b")?;
+    app.press("本棚")?;
+    app.press("label:3二 >> nth=0")?;
+    app.press_key("m")?;
+    app.wait_for("「3二」の移動先")?;
+    // Where it is now cannot be chosen: the other has the focus.
+    assert!(!app.screen().enabled("id:dialog >> label:甲")?);
+    app.wait(Duration::from_millis(100))?;
+    app.press_key("enter")?;
+    app.wait_for("「3二」を「乙」へ移動しました")?;
+    assert!(to.exists() && !from.exists());
+    // Still a favorite, and the tab at its page, with the pages after it.
+    app.press("お気に入り")?;
+    app.wait_for("label:3二")?;
+    app.press_key("ctrl+tab")?;
+    app.wait_for("2-3 / 3")?;
+    app.press_key("home")?;
+    app.wait_for("1 / 3")?;
+    app.press("元に戻す")?;
+    app.wait_for("「3二」を元の場所へ戻しました")?;
+    app.wait_for_gone("元に戻す", SOON)?;
+    assert!(from.exists() && !to.exists());
+    app.wait_for("1 / 3")?;
+    app.press("本棚")?;
+    app.wait_for("label:お気に入りから外す")?;
+    // Both are in the list, the latest first.
+    app.press("label:移動と削除の履歴…")?;
+    app.wait_for("元の場所へ戻しました")?;
+    app.wait_for("移動しました")?;
+    app.answer_dialogs_myself();
+    app.press("履歴を消す…")?;
+    answer(&mut app, "移動と削除の履歴をすべて消しますか？", "履歴を消す")?;
+    app.wait_for("履歴はまだありません")
+}
+#[test]
+fn chosen_books_move_and_those_that_cannot_stay_chosen() -> Test {
+    let (dir, mut app) = two_folders(|other| zip(&other.join("4三.ZIP"), &[(70, 100)]))?;
+    // A folder with more than pictures in it.
+    let mixed = dir.path().join("甲/混ざり");
+    std::fs::create_dir(&mixed).unwrap();
+    std::fs::write(mixed.join("1.jpg"), jpeg(70, 100)).unwrap();
+    std::fs::write(mixed.join("メモ.txt"), "x").unwrap();
+    app.press("甲")?;
+    app.press_key("f5")?;
+    app.wait_for("label:混ざり")?;
+    app.press_key("ctrl+a")?;
+    app.wait_for("4冊を選択中")?;
+    app.answer_dialogs_myself();
+    app.press("text:移動…")?;
+    app.wait_for("4冊の移動先")?;
+    app.press("id:dialog >> label:乙")?;
+    says(&mut app, "移動先に同じ名前のファイルかフォルダがあります。")?;
+    says(&mut app, "画像以外のファイルやフォルダも入っている画像フォルダです。")?;
+    answer(&mut app, "2冊を移動できませんでした", "閉じる")?;
+    app.wait_for("2冊を「乙」へ移動しました")?;
+    app.wait_for("2冊を選択中")?;
+    let there = |p: &str| dir.path().join(p).exists();
+    assert!(there("乙/2一.zip") && there("乙/3二.zip") && !there("甲/2一.zip"));
+    assert!(there("甲/4三.zip") && there("甲/混ざり/メモ.txt") && !there("乙/混ざり"));
+    // Why is in the list too.
+    app.press("label:移動と削除の履歴…")?;
+    app.wait_for("移動できませんでした")?;
+    app.wait_for("移動先に同じ名前のファイルかフォルダがあります。")
+}
+#[test]
+fn moving_without_another_folder_says_what_to_do() -> Test {
+    let library = tempfile::tempdir().unwrap();
+    zip(&library.path().join("本 1.zip"), &[(70, 100)]);
+    let mut app = shelf_of(library.path(), "label:本 1")?;
+    app.right_click("label:本 1")?;
+    app.press("別のフォルダへ移動…")?;
+    app.wait_for("ほかのフォルダへ移すには、先にそのフォルダを登録してください。")?;
+    app.press_key("enter")?;
+    app.wait(Duration::from_millis(200))?;
+    assert!(library.path().join("本 1.zip").exists());
+    Ok(())
+}
+#[test]
+fn the_notice_of_a_move_goes_by_itself() -> Test {
+    let (_dir, mut app) = two_folders(|_| {})?;
+    app.press("label:2一")?;
+    app.press_key("m")?;
+    app.press("id:dialog >> label:乙")?;
+    app.wait_for("元に戻す")?;
+    app.wait(Duration::from_secs(8))?;
+    assert!(app.screen().matches("元に戻す")?);
+    app.wait_for_gone("元に戻す", SOON)
+}
+#[test]
+fn a_deleted_book_is_in_the_history() -> Test {
+    bin();
+    let library = tempfile::tempdir().unwrap();
+    zip(&library.path().join("消す本.zip"), &[(70, 100)]);
+    zip(&library.path().join("残す本.zip"), &[(70, 100)]);
+    let mut app = shelf_of(library.path(), "label:消す本")?;
+    app.answer_dialogs_myself();
+    app.press("label:消す本")?;
+    app.press_key("delete")?;
+    answer(&mut app, "「消す本」を削除しますか？", "ごみ箱へ移す")?;
+    app.wait_for_gone("label:消す本", SOON)?;
+    app.press("label:移動と削除の履歴…")?;
+    app.wait_for("ごみ箱へ移しました")?;
+    app.wait_for("消す本")
+}
+#[test]
+fn a_narrow_bar_still_has_every_button() -> Test {
+    let library = library();
+    let mut app = shelf(&library)?;
+    app.set_viewport(Size { width: Points(760.), height: Points(600.) })?;
+    app.press("text:選択")?;
+    app.wait_for("本を選んでください")?;
+    let end = app.screen().layout("text:完了")?.expect("the button").bounds;
+    assert!(end.origin.x.0 + end.size.width.0 <= 760., "{end:?}");
+    app.press("label:本 10")?;
+    app.press("label:移動…")?;
+    app.wait_for("「本 10」の移動先")
+}
+#[test]
+fn the_arrows_go_between_the_folders_to_move_to() -> Test {
+    let (dir, mut app) = two_folders(|_| {})?;
+    std::fs::create_dir(dir.path().join("丙")).unwrap();
+    app.on_open_dialog(vec![dir.path().join("丙")])?;
+    app.press("フォルダを登録… >> nth=0")?;
+    app.wait_for("label:丙")?;
+    app.press("甲")?;
+    app.wait_for("label:2一")?;
+    app.press("label:2一")?;
+    app.press_key("m")?;
+    app.wait_for("「2一」の移動先")?;
+    app.wait(Duration::from_millis(100))?;
+    // The first that can be chosen has the focus; it stops at the ends.
+    for key in ["down", "down", "up", "down", "enter"] {
+        app.press_key(key)?;
+    }
+    app.wait_for("「2一」を「丙」へ移動しました")?;
+    assert!(dir.path().join("丙/2一.zip").exists());
+    // Escape leaves the book where it is, and the covers get the keys back.
+    app.press("label:3二")?;
+    app.press_key("m")?;
+    app.wait_for("「3二」の移動先")?;
+    app.press_key("escape")?;
+    app.wait_for_gone("「3二」の移動先", SOON)?;
+    app.press_key("m")?;
+    app.wait_for("「3二」の移動先")?;
+    assert!(dir.path().join("甲/3二.zip").exists());
+    Ok(())
+}

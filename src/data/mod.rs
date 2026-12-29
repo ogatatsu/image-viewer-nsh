@@ -2,8 +2,10 @@
 //! of it safe to use from background threads.
 pub mod archive;
 pub mod clock;
+pub mod history;
 pub mod library;
 pub mod loader;
+pub mod moving;
 pub mod natural;
 pub mod picture;
 pub mod spread;

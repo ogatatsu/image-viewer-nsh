@@ -4,6 +4,7 @@ mod arrows;
 mod carry;
 pub mod data;
 mod details;
+mod files;
 pub mod keys;
 mod reader;
 mod shelf;
@@ -54,6 +55,8 @@ pub fn App() -> impl IntoElement {
     s.rescan();
     s.take(given(&launch()), false);
     let open = signal(true);
+    let moving = computed(move || s.moving.with(|m| m.is_some()));
+    let asked = s.asked;
     spawn(async move {
         loop {
             let start = next_second_instance().await;
@@ -76,12 +79,48 @@ pub fn App() -> impl IntoElement {
             });
             a
         })
+        // The end of the app would cut a copy short: it asks first.
+        .attributes(move || {
+            let mut a = WindowAttributes::default();
+            a.close_on_press = Some(!moving.get());
+            a
+        })
+        .on_close_press(move |_| {
+            if moving.get_untracked() && !asked.get_untracked() {
+                asked.set(true);
+                spawn(async move {
+                    if stops(s).await {
+                        s.save_now(true);
+                        open.set(false)
+                    }
+                    asked.set(false)
+                });
+            }
+        })
         .open(open)
         .on_open_change(move |_| {
             s.save_now(true);
             open.set(false)
         })
         .content(move || content(s))
+}
+
+/// Asks whether to call off the move under way and close; if so, back once
+/// nothing is on its way.
+async fn stops(s: State) -> bool {
+    let answer = nsh_base::alert_dialog()
+        .title("移動を中止して閉じますか？")
+        .description("移動が終わっていない本は、元の場所に残ります。移動が終わった本はそのままです。")
+        .cancel("go", "移動を続ける")
+        .destructive("stop", "中止して閉じる")
+        .close_on_escape(true)
+        .show()
+        .await;
+    if !answer.is_ok_and(|a| a.action.as_deref() == Some("stop")) {
+        return false;
+    }
+    s.stop_to_close().await;
+    true
 }
 
 /// Into full screen, or back to how the window was: maximized if it was.
@@ -238,18 +277,32 @@ fn content(s: State) -> impl IntoElement {
             move |t, _| reader::book_view(s, t.get_untracked()),
         ))
         .child(reader::keyed_bar(s, Edge::Top, strip(s)))
+        .child(files::cards(s))
         .child(ui::drop_wash(move || dragged.get(), move || invite.get().into()))
         .child(when(s.keys_open, move || {
-            // The covers get back the focus the dialog had.
-            cleanup(move || {
-                if s.active.get_untracked().is_none() {
-                    s.here().back.update(|n| *n += 1)
-                }
-            });
+            back_after(s);
             shortcuts::dialog(s)
+        }))
+        .child(when(s.history_open, move || {
+            back_after(s);
+            files::history(s)
+        }))
+        .child(dynamic(move || {
+            s.picking.get().map(|pick| {
+                back_after(s);
+                files::picker(s, pick)
+            })
         }))
 }
 
+/// The covers get back the focus a dialog had.
+fn back_after(s: State) {
+    cleanup(move || {
+        if s.active.get_untracked().is_none() {
+            s.here().back.update(|n| *n += 1)
+        }
+    })
+}
 fn dropped(uris: &[String]) -> Vec<std::path::PathBuf> {
     uris.iter().filter_map(|u| nsh_core::access::file_url_path(u)).collect()
 }
@@ -504,8 +557,8 @@ fn bind_keys(s: State, window: WindowRef) {
     let once = KeyOptions::default();
     let held = KeyOptions { repeat: true, ..Default::default() };
     effect(move || {
-        // The dialog that changes them has the keyboard to itself.
-        if s.keys_open.get() {
+        // A dialog has the keyboard to itself.
+        if s.in_dialog() {
             return;
         }
         bind(Action::OpenFile, once, Rc::new(move || s.ask_books()));
@@ -526,7 +579,7 @@ fn bind_keys(s: State, window: WindowRef) {
     // F11 is the platform's own.
     // The rest belongs to the shelf or to a book, whichever shows.
     effect(move || {
-        if s.keys_open.get() {
+        if s.in_dialog() {
             return;
         }
         if s.active.get().is_none() {
@@ -541,6 +594,7 @@ fn bind_keys(s: State, window: WindowRef) {
                 // pressed. In the search the key edits the text.
                 let over = KeyOptions { over_focused: OverFocused::Always, ..Default::default() };
                 bind(Action::ShelfDelete, over, Rc::new(move || h.delete_chosen()));
+                bind(Action::ShelfMove, over, Rc::new(move || h.move_chosen()));
                 let anywhere = KeyOptions { when: When::Always, ..over };
                 on_key_with("escape", anywhere, move |_| h.choose(false));
             } else if s.full() {

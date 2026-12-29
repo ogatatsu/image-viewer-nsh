@@ -61,12 +61,22 @@ pub enum Failure {
     Changed,
     Other,
 }
+impl Failure {
+    pub fn why(self) -> &'static str {
+        match self {
+            Self::NoBin => "ごみ箱を使えないドライブにあるため、完全に消えてしまわないよう削除を中止しました。",
+            Self::Away => "ドライブがつながっていません。つなぎ直してから、もう一度お試しください。",
+            Self::Changed => "確認している間にファイルの中身が変わったため、削除を中止しました。もう一度お試しください。",
+            Self::Other => "ほかのアプリで開いているか、削除する権限がない可能性があります。",
+        }
+    }
+}
 
 /// Where files go in place of the Recycle Bin, in tests.
 #[doc(hidden)]
 pub static STAND_IN: OnceLock<PathBuf> = OnceLock::new();
 
-fn lower(path: &Path) -> String {
+pub(super) fn lower(path: &Path) -> String {
     path.to_string_lossy().to_lowercase()
 }
 /// What the system leaves in folders by itself.
@@ -166,7 +176,7 @@ pub fn recycle(plans: Vec<Plan>) -> Vec<Result<(), Failure>> {
     work.join().unwrap_or_else(|_| vec![Err(Failure::Other); count])
 }
 /// Whether a file is there. One whose whole drive is missing is not gone.
-fn is_there(file: &Path) -> Result<bool, Failure> {
+pub(super) fn is_there(file: &Path) -> Result<bool, Failure> {
     let there = file.try_exists();
     if matches!(there, Ok(true)) {
         return Ok(true);

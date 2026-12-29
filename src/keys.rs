@@ -57,6 +57,7 @@ actions! {
     ShelfFavorite "shelf-favorite" Shelf "お気に入りに追加 / 外す" ["b"];
     Toggle "choose" Shelf "1冊ずつ選ぶ / 外す" ["ctrl+space", "ctrl+enter"];
     ChooseAll "choose-all" Shelf "すべて選択" ["ctrl+a"];
+    ShelfMove "shelf-move" Shelf "別のフォルダへ移動" ["m"];
     ShelfDelete "shelf-delete" Shelf "ファイルを削除" ["delete"];
     Left "left" Reader "左へめくる" ["left"];
     Right "right" Reader "右へめくる" ["right"];
@@ -86,7 +87,19 @@ pub type Changes = BTreeMap<String, Vec<String>>;
 /// The keys of `action`. What a settings file says that cannot be a key of it
 /// is left out.
 pub fn of(changes: &Changes, action: Action) -> Vec<Keystroke> {
-    let Some(keys) = changes.get(action.id()) else { return defaults(action) };
+    let Some(keys) = changes.get(action.id()) else {
+        // A command newer than the settings leaves others the keys they were
+        // given before.
+        let mut keys = defaults(action);
+        keys.retain(|key| {
+            !Action::ALL.iter().any(|a| {
+                *a != action
+                    && a.area().meets(action.area())
+                    && changes.get(a.id()).is_some_and(|c| c.iter().any(|k| parse(k) == Some(*key)))
+            })
+        });
+        return keys;
+    };
     let mut known = vec![];
     for key in keys.iter().filter_map(|k| parse(k)) {
         if refused(action, key).is_none() && !known.contains(&key) {

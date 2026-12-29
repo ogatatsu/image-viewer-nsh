@@ -72,6 +72,9 @@ impl Paths {
     pub fn favorites(&self) -> PathBuf {
         self.data.join("favorites.json")
     }
+    pub fn history(&self) -> PathBuf {
+        self.data.join("history.jsonl")
+    }
     pub fn shelf(&self) -> PathBuf {
         self.cache.join("shelf.json")
     }

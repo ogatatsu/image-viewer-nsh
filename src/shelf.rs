@@ -17,6 +17,8 @@ pub fn shelf(h: Shelf) -> View {
     let s = h.state;
     /// Narrower, the covers need all of it.
     const ROOM: f32 = 560.;
+    /// Narrower, the bar has only the icons of some buttons.
+    const WIDE: f32 = 660.;
     view()
         .absolute()
         .inset_0()
@@ -30,7 +32,8 @@ pub fn shelf(h: Shelf) -> View {
                 .on_layout(move |b: &Bounds<Points>| {
                     let w = f32::from(b.size.width);
                     if w > 0. {
-                        h.roomy.set(w >= ROOM)
+                        h.roomy.set(w >= ROOM);
+                        h.wide.set(w >= WIDE)
                     }
                 })
                 .child(
@@ -120,12 +123,19 @@ fn sidebar(h: Shelf) -> View {
             ),
         )
         .child(
-            view().p_2().child(ui::text_button(
-                "フォルダを登録…",
-                Some(Glyph::FolderPlus),
-                false,
-                move || s.ask_folders(),
-            )),
+            view()
+                .p_2()
+                .gap_1()
+                .flex_row()
+                .child(
+                    ui::text_button("フォルダを登録…", Some(Glyph::FolderPlus), false, move || {
+                        s.ask_folders()
+                    })
+                    .flex_1(),
+                )
+                .child(ui::tool(Tool::new("移動と削除の履歴…", Glyph::History), move || {
+                    s.history_open.set(true)
+                })),
         )
 }
 
@@ -138,6 +148,7 @@ fn chooser(h: Shelf) -> View {
         !books.is_empty() && books.iter().all(|b| s.is_favorite(&b.path))
     });
     let none = computed(move || h.shown().is_empty());
+    let able = computed(move || count.get() > 0 && !s.busy.get());
     ui::tools()
         .child(
             ui::body(move || match count.get() {
@@ -162,7 +173,34 @@ fn chooser(h: Shelf) -> View {
             )
             .disabled(move || count.get() == 0),
         )
-        .child(ui::danger_button("削除…", move || count.get() > 0, move || h.delete_chosen()))
+        .child(
+            when(h.wide, move || {
+                ui::tools()
+                    .child(
+                        ui::text_button("移動…", Some(Glyph::Move), false, move || h.move_chosen())
+                            .disabled(move || !able.get()),
+                    )
+                    .child(ui::danger_button("削除…", move || able.get(), move || h.delete_chosen()))
+            })
+            .otherwise(move || {
+                ui::tools()
+                    .child(
+                        ui::tool(
+                            Tool::new("移動…", Glyph::Move).keys(move || s.key_names(Action::ShelfMove)),
+                            move || h.move_chosen(),
+                        )
+                        .disabled(move || !able.get()),
+                    )
+                    .child(
+                        ui::tool(
+                            Tool::new("削除…", Glyph::Trash)
+                                .keys(move || s.key_names(Action::ShelfDelete)),
+                            move || h.delete_chosen(),
+                        )
+                        .disabled(move || !able.get()),
+                    )
+            }),
+        )
         .child(ui::text_button("完了", None, false, move || h.choose(false)))
 }
 
@@ -430,7 +468,7 @@ fn books(h: Shelf) -> View {
         reveal()
     };
     effect(move || {
-        if !h.showing() || s.keys_open.get() {
+        if !h.showing() || s.in_dialog() {
             return;
         }
         for (key, name) in [
@@ -476,7 +514,8 @@ fn books(h: Shelf) -> View {
         });
         // With books chosen the key is theirs, wherever the focus is.
         if !h.choosing.get() {
-            bind(Action::ShelfDelete, delete)
+            bind(Action::ShelfDelete, delete);
+            bind(Action::ShelfMove, take_away)
         }
     });
     // Whether the chosen books are all favorites.
@@ -522,6 +561,14 @@ fn delete(h: Shelf, item: Item) {
         h.delete_chosen()
     } else {
         h.state.delete(vec![item], None)
+    }
+}
+/// The same for taking books to another folder.
+fn take_away(h: Shelf, item: Item) {
+    if h.chosen.with_untracked(|c| c.contains(&item.path)) {
+        h.move_chosen()
+    } else {
+        h.state.pick(vec![item], None)
     }
 }
 /// Whether the shelf may be empty only because a folder cannot be reached.
@@ -641,6 +688,11 @@ fn cell(
             delete(h, item)
         }
     };
+    let take_away = move || {
+        if let Some(item) = item.get_untracked() {
+            take_away(h, item)
+        }
+    };
     let flip_favorite = move || {
         if let Some(item) = item.get_untracked() {
             s.flip_favorite(&item.path)
@@ -742,7 +794,13 @@ fn cell(
             })
             .keys(move || s.key_name(Action::Toggle))
             .apart(),
-            Command::new("削除…", delete).keys(move || s.key_name(Action::ShelfDelete)),
+            Command::new("別のフォルダへ移動…", take_away)
+                .keys(move || s.key_name(Action::ShelfMove))
+                .enabled(move || !s.busy.get())
+                .apart(),
+            Command::new("削除…", delete)
+                .keys(move || s.key_name(Action::ShelfDelete))
+                .enabled(move || !s.busy.get()),
         ],
     )
 }

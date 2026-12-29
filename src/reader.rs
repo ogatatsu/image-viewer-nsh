@@ -82,6 +82,9 @@ pub struct Reader {
     still: Signal<bool>,
     /// Where it was last, and how often it moved.
     pointer: Stored<(Option<(f32, f32)>, u64)>,
+    opening: Stored<Option<loader::Opening>>,
+    /// The book's files were closed, though its pages still show.
+    left: Stored<bool>,
     /// The book by its path on the shelf, if it is there.
     shelved: Memo<Option<std::path::PathBuf>>,
 }
@@ -139,6 +142,8 @@ impl Reader {
             turned: stored(None),
             still: signal(false),
             pointer: stored((None, 0)),
+            opening: stored(None),
+            left: stored(false),
             shelved: computed(move || state.on_shelf(&path)),
         }
     }
@@ -231,6 +236,7 @@ impl Reader {
         let (path, id) = self.tab.with(|t| (t.path.clone(), t.id));
         let start = self.page.get_untracked();
         let opening = loader::open(path, self.state.spools(), start, send.clone());
+        self.opening.replace(Some(opening.clone()));
         spawn(async move {
             while let Ok(first) = news.recv().await {
                 batch(|| {
@@ -251,7 +257,24 @@ impl Reader {
             opening.close()
         });
     }
+    /// Closes the book's files, so that it can be moved: the pages there are
+    /// stay on screen until the tab is read anew.
+    pub fn let_go(self) {
+        self.left.replace(true);
+        self.state.loader().forget(self.tab.with(|t| t.id));
+        self.book.replace(None);
+        if let Some(opening) = self.opening.replace(None) {
+            opening.close()
+        }
+    }
+    pub fn has_let_go(self) -> bool {
+        self.left.get()
+    }
     fn hear(self, news: News) {
+        // What was on its way as the files were closed.
+        if self.left.get() {
+            return;
+        }
         match news {
             News::Opened(Err(e)) => {
                 log::warn!("a book did not open: {e}");
@@ -743,11 +766,14 @@ fn controls(r: Reader) -> View {
             )
             .disabled(move || !double()),
         )
-        .child(ui::tool(
-            Tool::new("ファイルを削除…", Glyph::Trash)
-                .keys(move || state.key_names(Action::BookDelete)),
-            move || r.delete(),
-        ))
+        .child(
+            ui::tool(
+                Tool::new("ファイルを削除…", Glyph::Trash)
+                    .keys(move || state.key_names(Action::BookDelete)),
+                move || r.delete(),
+            )
+            .disabled(move || state.busy.get()),
+        )
         .child(full_button(state))
 }
 /// Into full screen, and out of it.
