@@ -8,6 +8,7 @@ use crate::data::archive;
 use crate::keys::{self, Action, Changes};
 use crate::reader::Reader;
 use crate::tab::Shelf;
+use nsh_core::desktop::WindowMode;
 use nsh_core::element::Stored;
 use nsh_core::prelude::*;
 use std::collections::{HashMap, HashSet};
@@ -103,11 +104,23 @@ pub struct State {
     deleting: Signal<bool>,
     /// Whether the window fills the screen, once there is one.
     pub window_full: Signal<Option<Memo<bool>>>,
-    /// The keyboard is in the full screen's bars: they stay meanwhile.
-    pub at_bars: Signal<bool>,
+    /// The window's mode when it was last not in full screen.
+    pub before_full: Signal<WindowMode>,
+    /// The full screen's bar the pointer has out. It is the window's, not a
+    /// book's: changing tabs in the strip leaves the strip where it is.
+    pub peek: Signal<Option<Edge>>,
+    /// The full screen's bar the keyboard is in: it stays meanwhile.
+    pub at_bars: Signal<Option<Edge>>,
     /// Whether a file of what is remembered was there but could not be read.
     pub unread: bool,
     kept: Stored<Kept>,
+}
+
+/// Where a bar is that full screen puts away: the strip, or the reader's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Edge {
+    Top,
+    Bottom,
 }
 
 fn now() -> u64 {
@@ -267,7 +280,9 @@ impl State {
             closed: signal_with(vec![], SignalEquals::Never),
             deleting: signal(false),
             window_full: signal_with(None, SignalEquals::Never),
-            at_bars: signal(false),
+            before_full: signal(WindowMode::Normal),
+            peek: signal(None),
+            at_bars: signal(None),
             unread: !unread.is_empty(),
             kept: stored(Kept {
                 paths,
@@ -359,6 +374,14 @@ impl State {
 
     pub fn full(self) -> bool {
         self.window_full.get().is_some_and(|f| f.get())
+    }
+    /// Whether the bar is on screen.
+    pub fn bar_out(self, edge: Edge) -> bool {
+        !self.full()
+            // The shelf has the strip above it always.
+            || (edge == Edge::Top && self.active.get().is_none())
+            || self.peek.get() == Some(edge)
+            || self.at_bars.get() == Some(edge)
     }
     pub fn loader(self) -> Loader {
         self.kept.with(|k| k.loader.clone())

@@ -2,7 +2,7 @@
 use nsh_app_image_viewer_nsh::App;
 use nsh_app_image_viewer_nsh::data::picture::{Pixels, to_jpeg};
 use nsh_engine::{EngineConfig, Environment, Os, Points, Root, Size};
-use nsh_testing::{DialogAnswer, Headless};
+use nsh_testing::{DialogAnswer, Headless, MemoryStorage};
 use std::io::Write;
 use std::path::Path;
 use std::time::Duration;
@@ -1098,6 +1098,37 @@ fn the_keyboard_brings_the_bars_of_the_full_screen_back() -> Test {
     app.wait_for("label:全画面")
 }
 #[test]
+fn the_shelf_can_leave_full_screen_and_enter_it() -> Test {
+    let library = library();
+    let mut app = shelf_in(start_on(Os::Linux), library.path(), "label:本 10")?;
+    // A window just opened does not stay in full screen.
+    app.wait(Duration::from_millis(1100))?;
+    let full = |app: &mut Headless| {
+        app.wait(Duration::from_millis(300))?;
+        Ok::<_, String>(format!("{:?}", app.window_state("main")?.unwrap().mode) == "FullScreen")
+    };
+    app.press_key("f")?;
+    assert!(full(&mut app)?);
+    app.press("label:全画面を終了")?;
+    assert!(!full(&mut app)?);
+    assert!(!app.screen().matches("label:全画面を終了")?);
+    app.press_key("f")?;
+    assert!(full(&mut app)?);
+    app.press_key("f")?;
+    assert!(!full(&mut app)?);
+    // One left from a book stays, and has its way out.
+    open(&mut app, "label:本 2")?;
+    app.wait_for("1 / 9")?;
+    app.press_key("f")?;
+    assert!(full(&mut app)?);
+    app.press_key("ctrl+w")?;
+    app.wait_for("label:本 10")?;
+    assert!(full(&mut app)?);
+    app.press("label:全画面を終了")?;
+    assert!(!full(&mut app)?);
+    Ok(())
+}
+#[test]
 fn the_focus_stays_with_its_book_as_others_come() -> Test {
     let library = tempfile::tempdir().unwrap();
     let book = |name: &str, pages| zip(&library.path().join(name), &vec![(70, 100); pages]);
@@ -1452,5 +1483,41 @@ fn one_arrow_gives_the_focus_to_a_book_far_out_of_view() -> Test {
     app.press_key("enter")?;
     app.wait_for("1 / 1")?;
     assert!(app.screen().matches("第002巻")?);
+    Ok(())
+}
+#[test]
+fn full_screen_ends_with_the_window_as_it_was() -> Test {
+    let library = library();
+    for was in ["normal", "maximized"] {
+        let mut environment = Environment::default();
+        environment.os = Os::Linux;
+        // How the last run left the window.
+        let place = format!(
+            r#"{{"mode":"{was}","bounds":{{"origin":{{"x":50,"y":50}},"size":{{"width":1200,"height":800}}}}}}"#
+        );
+        let app = Headless::start(EngineConfig {
+            environment,
+            viewport: Size { width: Points(1200.), height: Points(800.) },
+            storage: Some(MemoryStorage::new([("nsh.window:main".to_owned(), place)])),
+            ..EngineConfig::new(Root::of::<App>())
+        })
+        .unwrap();
+        let mut app = shelf_in(app, library.path(), "label:本 10")?;
+        open(&mut app, "label:本 2")?;
+        app.wait_for("1 / 9")?;
+        // A window just opened does not stay in full screen.
+        app.wait(Duration::from_millis(1100))?;
+        let mode = |app: &mut Headless| {
+            Ok::<_, String>(format!("{:?}", app.window_state("main")?.unwrap().mode).to_lowercase())
+        };
+        assert_eq!(mode(&mut app)?, was);
+        for back in ["f", "escape"] {
+            app.press_key("f")?;
+            app.wait_for("label:全画面を終了")?;
+            app.press_key(back)?;
+            app.wait_for("label:全画面")?;
+            assert_eq!(mode(&mut app)?, was);
+        }
+    }
     Ok(())
 }

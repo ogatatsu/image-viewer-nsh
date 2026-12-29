@@ -110,6 +110,18 @@ pub fn users(changes: &Changes, action: Action, key: Keystroke) -> Vec<Action> {
     });
     all
 }
+/// The keys of full screen that work on the shelf too: those that do nothing
+/// else there.
+pub fn full_on_shelf(changes: &Changes) -> Vec<Keystroke> {
+    let mut keys = of(changes, Action::FullScreen);
+    keys.retain(|key| {
+        refused(Action::ShelfDelete, *key).is_none()
+            && Action::ALL
+                .iter()
+                .all(|a| a.area() == Area::Reader || !of(changes, *a).contains(key))
+    });
+    keys
+}
 /// Gives `key` to `action`, and takes it from those that had it.
 pub fn give(changes: &mut Changes, action: Action, key: Keystroke) {
     for other in users(changes, action, key) {
@@ -279,6 +291,15 @@ mod tests {
         assert_eq!(reset(&mut c, Action::Double), []);
         assert_eq!(reset(&mut c, Action::BookFavorite), []);
         assert!(c.is_empty());
+    }
+    #[test]
+    fn the_shelf_has_the_keys_of_full_screen_it_does_not_use() {
+        let mut c = Changes::new();
+        assert_eq!(full_on_shelf(&c), [key("f")]);
+        give(&mut c, Action::FullScreen, key("enter"));
+        assert_eq!(full_on_shelf(&c), [key("f")]);
+        give(&mut c, Action::Details, key("f"));
+        assert_eq!(full_on_shelf(&c), []);
     }
     #[test]
     fn keys_with_a_fixed_use_are_refused() {

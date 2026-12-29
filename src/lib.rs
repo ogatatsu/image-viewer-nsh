@@ -1,5 +1,6 @@
 //! A manga viewer: tabs of shelves with the registered folders' books, and
 //! of open ones.
+mod arrows;
 mod carry;
 pub mod data;
 mod details;
@@ -22,7 +23,7 @@ use nsh_core::element::desktop::{
 use nsh_core::prelude::*;
 use nsh_core::single_instance::SecondInstance;
 use keys::Action;
-use state::{Place, State, Tab};
+use state::{Edge, Place, State, Tab};
 use tab::Shelf;
 use std::path::{Path, PathBuf};
 use std::cell::Cell;
@@ -83,9 +84,45 @@ pub fn App() -> impl IntoElement {
         .content(move || content(s))
 }
 
-pub(crate) fn flip_full(window: &WindowRef) {
+/// Into full screen, or back to how the window was: maximized if it was.
+pub(crate) fn flip_full(s: State, window: &WindowRef) {
     let full = untracked(|| window.state()).is_some_and(|w| w.mode == WindowMode::FullScreen);
-    window.set_mode(if full { WindowMode::Normal } else { WindowMode::FullScreen })
+    window.set_mode(if full { s.before_full.get_untracked() } else { WindowMode::FullScreen })
+}
+/// Win and an arrow take the window out of full screen: down to how it was,
+/// left and right to half the screen, which the system does then.
+fn follow_arrows(s: State, window: &WindowRef) {
+    let (tell, told) = async_channel::unbounded();
+    let state = window.clone();
+    effect(move || {
+        let on = state.state().is_some_and(|w| w.mode == WindowMode::FullScreen && w.focused);
+        arrows::watch(on, &tell)
+    });
+    let next = Rc::new(Cell::new(None::<arrows::Arrow>));
+    effect({
+        let next = next.clone();
+        move || {
+            if !s.full()
+                && let Some(arrow) = next.take()
+            {
+                arrow.press()
+            }
+        }
+    });
+    let window = window.clone();
+    spawn(async move {
+        while let Ok(arrow) = told.recv().await {
+            if !untracked(|| s.full()) {
+                continue;
+            }
+            if arrow == arrows::Arrow::Down {
+                flip_full(s, &window)
+            } else {
+                next.set(Some(arrow));
+                window.set_mode(WindowMode::Normal)
+            }
+        }
+    });
 }
 fn content(s: State) -> impl IntoElement {
     let window = current_window();
@@ -93,6 +130,17 @@ fn content(s: State) -> impl IntoElement {
         let window = window.clone();
         move || window.state().is_some_and(|w| w.mode == WindowMode::FullScreen)
     })));
+    // However it gets into full screen, NSH's own Alt+Enter too.
+    effect({
+        let window = window.clone();
+        move || {
+            if let Some(w) = window.state()
+                && w.mode != WindowMode::FullScreen
+            {
+                s.before_full.set(w.mode)
+            }
+        }
+    });
     // Its place comes back from the last run, but not full screen: that is
     // for reading, and the shelf has no window buttons there.
     // The window reports itself first, and then as it is put back.
@@ -107,11 +155,14 @@ fn content(s: State) -> impl IntoElement {
             }
         }
     });
+    // Full screen starts with nothing over the page, however the last one
+    // ended.
     effect(move || {
-        if !s.full() {
-            s.at_bars.set(false)
-        }
+        s.full();
+        s.peek.set(None);
+        s.at_bars.set(None)
     });
+    follow_arrows(s, &window);
     bind_keys(s, window);
     if s.unread {
         spawn(async {
@@ -186,7 +237,7 @@ fn content(s: State) -> impl IntoElement {
             |t: &Tab| t.id,
             move |t, _| reader::book_view(s, t.get_untracked()),
         ))
-        .child(reader::keyed_bar(s, strip(s)))
+        .child(reader::keyed_bar(s, Edge::Top, strip(s)))
         .child(ui::drop_wash(move || dragged.get(), move || invite.get().into()))
         .child(when(s.keys_open, move || {
             // The covers get back the focus the dialog had.
@@ -214,7 +265,8 @@ fn strip(s: State) -> View {
     let room = computed({
         let window = window.clone();
         move || {
-            let rest = size::INSET_STRIP + 3. * size::CONTROL + GRIP;
+            let exit = if s.full() { size::CONTROL + size::INSET_STRIP } else { 0. };
+            let rest = size::INSET_STRIP + 3. * size::CONTROL + GRIP + exit;
             (whole.get() - rest - window.title_bar().right.0).max(0.)
         }
     });
@@ -312,11 +364,23 @@ fn strip(s: State) -> View {
         .bg(|| nsh_base::theme().background)
         .border_b_1()
         .border_color(|| nsh_base::theme().border)
-        .translate_y(move || px(if reader::keeps_strip(s) { 0. } else { -size::BAR }))
+        .translate_y(move || px(if s.bar_out(Edge::Top) { 0. } else { -size::BAR }))
         .transition_transform()
         .duration(ui::motion(ui::MEDIUM))
         .ease_out()
         .window_drag(move || !s.full())
+        // Over the shelf too: a book opened from here leaves it out.
+        .on_mouse_move(move |_: &MouseEvent| {
+            if untracked(|| s.full() && s.peek.get() != Some(Edge::Top)) {
+                s.peek.set(Some(Edge::Top))
+            }
+        })
+        // Over a book the page tells how far the pointer goes.
+        .on_mouse_leave(move |_: &MouseEvent| {
+            if s.active.get_untracked().is_none() {
+                s.peek.set(None)
+            }
+        })
         .child(
             scroll()
                 .horizontal()
@@ -355,6 +419,10 @@ fn strip(s: State) -> View {
         // The window is dragged by what the tabs leave, and its own buttons
         // are drawn at the end.
         .child(grip(s))
+        // The window has no buttons in full screen.
+        .child(when(move || s.full(), move || {
+            view().flex_none().pr(px(size::INSET_STRIP)).child(reader::full_button(s))
+        }))
         .child(view().flex_none().w(move || window.title_bar().right))
 }
 
@@ -477,7 +545,11 @@ fn bind_keys(s: State, window: WindowRef) {
                 on_key_with("escape", anywhere, move |_| h.choose(false));
             } else if s.full() {
                 let full = window.clone();
-                on_key_with("escape", KeyOptions::default(), move |_| flip_full(&full));
+                on_key_with("escape", KeyOptions::default(), move |_| flip_full(s, &full));
+            }
+            for key in s.keys.with(keys::full_on_shelf) {
+                let full = window.clone();
+                on_key_with(&key.to_string(), once, move |_| flip_full(s, &full))
             }
             return;
         }
@@ -500,16 +572,16 @@ fn bind_keys(s: State, window: WindowRef) {
         bind(Action::BookDelete, once, |r| r.delete());
         for key in s.keys.with(|k| keys::of(k, Action::FullScreen)) {
             let full = window.clone();
-            on_key_with(&key.to_string(), once, move |_| flip_full(&full))
+            on_key_with(&key.to_string(), once, move |_| flip_full(s, &full))
         }
         if s.full() {
             let full = window.clone();
             on_key("escape", move |_| {
-                // The bars the keyboard has out go first.
-                if s.at_bars.get_untracked() {
-                    s.at_bars.set(false)
+                // The bar the keyboard has out goes first.
+                if s.at_bars.get_untracked().is_some() {
+                    s.at_bars.set(None)
                 } else {
-                    flip_full(&full)
+                    flip_full(s, &full)
                 }
             })
         }

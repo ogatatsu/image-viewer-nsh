@@ -33,7 +33,7 @@ pub fn dialog(s: State) -> impl IntoElement {
             "本棚",
             "矢印、Home / End、PageUp / PageDownでの移動と、Enter / Spaceで開く操作は変えられません。",
         ),
-        (Area::Reader, "読んでいるとき", "F11の全画面と、Escで戻る操作は変えられません。"),
+        (Area::Reader, "読んでいるとき", "F11の全画面と、Escで戻る操作は変えられません。全画面のキーは、本棚で使っていなければ本棚でも使えます。"),
     ];
     let changed = move || s.keys.with(|k| !k.is_empty());
     ui::dialog(

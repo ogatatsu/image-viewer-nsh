@@ -7,7 +7,7 @@ use crate::data::archive::Book;
 use crate::data::loader::{self, News, Want};
 use crate::data::spread::{Place, Size as PageSize, Spread, pair, place};
 use crate::keys::Action;
-use crate::state::{State, Tab};
+use crate::state::{Edge, State, Tab};
 use crate::ui::{self, Glyph, Tool, size};
 use nsh_core::element::desktop::current_window;
 use nsh_core::element::{ImageSrc, Stored};
@@ -25,10 +25,12 @@ const BEHIND: usize = 3;
 const REST: Duration = Duration::from_millis(150);
 /// How long a decoded page waits to be reported as drawn.
 const UNTOLD: Duration = Duration::from_millis(250);
-/// How near an edge the pointer brings the full screen's bars back, and how
-/// far from it they go.
-const EDGE: f32 = 4.;
-const AWAY: f32 = 64.;
+/// How near an edge the pointer brings the full screen's bar there back, and
+/// how far from it the bar goes.
+const EDGE: f32 = 8.;
+const AWAY: f32 = size::BAR + 12.;
+/// How long the pointer rests on the pages in full screen before it hides.
+const STILL: Duration = Duration::from_secs(2);
 
 #[derive(Debug, Clone, PartialEq)]
 enum Phase {
@@ -76,7 +78,10 @@ pub struct Reader {
     /// The wheel's turn that is not a whole page yet.
     wheel: Stored<f32>,
     turned: Stored<Option<Instant>>,
-    peek: Signal<bool>,
+    /// The pointer has rested on the pages.
+    still: Signal<bool>,
+    /// Where it was last, and how often it moved.
+    pointer: Stored<(Option<(f32, f32)>, u64)>,
     /// The book by its path on the shelf, if it is there.
     shelved: Memo<Option<std::path::PathBuf>>,
 }
@@ -132,7 +137,8 @@ impl Reader {
             layers: stored(0),
             wheel: stored(0.),
             turned: stored(None),
-            peek: signal(false),
+            still: signal(false),
+            pointer: stored((None, 0)),
             shelved: computed(move || state.on_shelf(&path)),
         }
     }
@@ -364,6 +370,19 @@ impl Reader {
         }
         out
     }
+    /// The pointer shows, until it rests.
+    fn wake(self) {
+        self.still.set(false);
+        let n = self.pointer.with(|p| {
+            p.1 += 1;
+            p.1
+        });
+        set_timeout(STILL, move || {
+            if self.pointer.with(|p| p.1) == n {
+                self.still.set(true)
+            }
+        });
+    }
     /// Remembers how the book is read.
     fn remember(self) {
         if self.phase.get() != Phase::Open || !self.active.get() {
@@ -396,7 +415,6 @@ pub fn book_view(state: State, tab: Tab) -> View {
         }
     });
     effect(move || r.remember());
-    let bars = move || !state.full() || r.peek.get() || state.at_bars.get();
     let room = move || px(if state.full() { 0. } else { size::BAR });
     // A book that did not open has no bar to leave room for.
     let below = move || {
@@ -410,14 +428,14 @@ pub fn book_view(state: State, tab: Tab) -> View {
         .label(r.tab.with(|t| t.name.clone()))
         .child(stage(r).absolute().left(px(0.)).right(px(0.)).top(room).bottom(below))
         .child(
-            keyed_bar(state, controls(r))
+            keyed_bar(state, Edge::Bottom, controls(r))
                 // Nothing to turn in a book that did not open.
                 .style_when(move || r.sizes.with(|s| s.is_empty()), |s| s.hidden())
                 .absolute()
                 .left(px(0.))
                 .right(px(0.))
                 .bottom(px(0.))
-                .translate_y(move || px(if bars() { 0. } else { size::BAR }))
+                .translate_y(move || px(if state.bar_out(Edge::Bottom) { 0. } else { size::BAR }))
                 .transition_transform()
                 .duration(ui::motion(ui::MEDIUM))
                 .ease_out(),
@@ -448,15 +466,25 @@ fn stage(r: Reader) -> View {
             });
         }
     });
+    // From when it fills the screen, even if the pointer never moves.
+    effect(move || {
+        if r.active.get() && r.state.full() {
+            r.wake()
+        }
+    });
+    let hides = move || {
+        r.still.get() && r.state.full() && r.state.peek.get().is_none()
+    };
     let half = move || r.stage.get_untracked().0 / 2.;
     view()
         .overflow_hidden()
         .bg(ui::stage_bg)
         .on_layout(layout)
+        .cursor(move || if hides() { Cursor::None } else { Cursor::Auto })
         // The keys turn pages wherever the focus is: it has no use here.
         .focusable(false)
         .on_press(move |e: &PressEvent| {
-            r.state.at_bars.set(false);
+            r.state.at_bars.set(None);
             // A screen reader presses no side.
             if e.clicks == 0 {
                 r.turn(1)
@@ -492,12 +520,22 @@ fn stage(r: Reader) -> View {
             if !untracked(|| r.state.full()) {
                 return;
             }
-            let y = f32::from(e.position.y);
+            let (x, y) = (f32::from(e.position.x), f32::from(e.position.y));
+            // The system also reports one that stays where it is.
+            if r.pointer.with(|p| p.0.replace((x, y))) != Some((x, y)) {
+                r.wake()
+            }
             let end = r.stage.get_untracked().1 - y;
-            if y.min(end) <= EDGE {
-                r.peek.set(true)
-            } else if y.min(end) > AWAY {
-                r.peek.set(false)
+            let was = r.state.peek.get_untracked();
+            let now = match was {
+                _ if y <= EDGE => Some(Edge::Top),
+                _ if end <= EDGE => Some(Edge::Bottom),
+                Some(Edge::Top) if y > AWAY => None,
+                Some(Edge::Bottom) if end > AWAY => None,
+                _ => was,
+            };
+            if now != was {
+                r.state.peek.set(now)
             }
         })
         .child(each(move || r.mounted(), |s: &Spread| *s, move |s, _| layer(r, s.get_untracked())))
@@ -710,43 +748,40 @@ fn controls(r: Reader) -> View {
                 .keys(move || state.key_names(Action::BookDelete)),
             move || r.delete(),
         ))
-        .child(ui::tool(
-            Tool {
-                label: Rc::new(move || {
-                    if state.full() { "全画面を終了" } else { "全画面" }.into()
-                }),
-                glyph: Rc::new(move || if state.full() { Glyph::Exit } else { Glyph::Full }),
-                ..Tool::new("", Glyph::Full).keys(move || {
-                    let own = state.key_names(Action::FullScreen);
-                    if own.is_empty() { "F11".into() } else { format!("{own} / F11").into() }
-                })
-            },
-            {
-                let window = current_window();
-                move || crate::flip_full(&window)
-            },
-        ))
+        .child(full_button(state))
 }
-/// Whether the pointer has the bars of the full screen out.
-fn peeks(state: State) -> bool {
-    state.active.get().and_then(|_| state.reader()).is_some_and(|r| r.peek.get())
-}
-/// Whether the reader shown keeps the window's strip on screen.
-pub fn keeps_strip(state: State) -> bool {
-    !state.full() || state.active.get().is_none() || peeks(state) || state.at_bars.get()
+/// Into full screen, and out of it.
+pub fn full_button(state: State) -> impl IntoElement {
+    let window = current_window();
+    ui::tool(
+        Tool {
+            label: Rc::new(move || if state.full() { "全画面を終了" } else { "全画面" }.into()),
+            glyph: Rc::new(move || if state.full() { Glyph::Exit } else { Glyph::Full }),
+            ..Tool::new("", Glyph::Full).keys(move || {
+                let own = state.key_names(Action::FullScreen);
+                if own.is_empty() { "F11".into() } else { format!("{own} / F11").into() }
+            })
+        },
+        move || crate::flip_full(state, &window),
+    )
 }
 /// A bar that full screen puts away, but not while the keyboard is in it. A
 /// press there gives it the focus too, and does not hold it: the pointer has
-/// the bars out by then.
-pub fn keyed_bar(state: State, bar: View) -> View {
+/// the bar out by then.
+pub fn keyed_bar(state: State, edge: Edge, bar: View) -> View {
     let handle = element_ref();
     let hold = move || {
-        if untracked(|| state.full() && !peeks(state)) {
-            state.at_bars.set(true)
+        if untracked(|| state.full() && state.peek.get() != Some(edge)) {
+            state.at_bars.set(Some(edge))
         }
     };
     handle.on_focus_in(hold);
-    handle.on_focus_out(move || state.at_bars.set(false));
+    handle.on_focus_out(move || {
+        // The other bar may have it by now.
+        if state.at_bars.get_untracked() == Some(edge) {
+            state.at_bars.set(None)
+        }
+    });
     bar.element_ref(&handle)
         // The focus may be in it still from before it was put away.
         .on_key_down(move |e: &KeyEvent| {

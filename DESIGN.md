@@ -67,11 +67,17 @@ Pages are read right to left unless the book is set otherwise, two at a time,
 with the cover alone; that button is off page by page. The pages are no stop of
 Tab, as the keys turn them anyway. A wide page is a spread by itself. The slider runs the
 way the book is read. The book can be deleted from its bar, always after a
-question; its tab closes, and comes back if the file could not go. In full screen the strip and the bar leave the page and
-come back when the pointer touches the top or bottom edge, or Tab brings the
-keyboard into them: then they stay until it leaves, the page is pressed or
-Escape puts them away. Dragging the
-strip takes the window out of full screen and goes on moving it.
+question; its tab closes, and comes back if the file could not go. In full screen the
+strip and the bar leave the page. Each comes back by itself: when the pointer
+touches its edge, until it is 12 points clear of it, or when Tab brings the
+keyboard into it, until that leaves, the page is pressed or Escape puts it away.
+Full screen always starts with both away, and a change of tabs leaves the strip
+where it is. The pointer hides after resting on the page for 2 seconds. On the
+shelf the strip stays. As the window has no buttons there, the strip ends in one
+that leaves full screen, over the shelf and a book that did not open too.
+Dragging the strip takes the window out and goes on moving it; Win with left or
+right takes it out and to that half of the screen. Leaving it any other way, Win
+with down too, puts the window back as it was, maximized or not.
 
 ## Shortcuts
 
