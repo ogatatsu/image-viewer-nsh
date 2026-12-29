@@ -18,7 +18,9 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # Archives. zip: without the ciphers and codecs comics never use.
 zip = { version = "9", default-features = false, features = ["deflate", "deflate64", "bzip2", "lzma", "zstd"] }
-unrar = "0.5"
+# 0.5.8 with a crash on split RARs fixed (vendor/unrar/Cargo.toml). Named by
+# path: nsh builds from a workspace of its own, where a [patch] here is ignored.
+unrar = { path = "vendor/unrar" }
 sevenz-rust2 = { version = "0.30", default-features = false, features = ["bzip2", "ppmd"] }
 encoding_rs = "0.8"
 # Pictures.

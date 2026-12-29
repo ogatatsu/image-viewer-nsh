@@ -183,3 +183,6 @@ cargo run --example make_icon
 
 RAR の展開には UnRAR のソースを使っています。UnRAR のライセンスにより、
 RAR 圧縮ソフトを作る目的には使えません。
+
+展開の部品（unrar クレート 0.5.8）は、分割 RAR で落ちる不具合を直したものを `vendor/unrar` に
+置いています。直した版が公開されたら、元に戻せます。

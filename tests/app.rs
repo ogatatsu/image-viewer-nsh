@@ -593,6 +593,48 @@ fn rar_archives_open_solid_or_not() -> Test {
     app.wait_for("2-3 / 12")
 }
 
+/// Pages that go on in the next part, read and skipped: each crossing had
+/// UnRAR's crate read past the next part's name (vendor/unrar/Cargo.toml).
+#[test]
+fn split_rar_is_read_across_its_parts() -> Test {
+    let rar = Path::new(r"C:\Program Files\WinRAR\Rar.exe");
+    if !rar.exists() {
+        eprintln!("skipped: no Rar.exe");
+        return Ok(());
+    }
+    let (pages, books) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let page = |i: usize| {
+        let mut bytes = jpeg(60 + i as u32, 100);
+        // Past the picture's end, to be larger than a part.
+        bytes.extend((0..25_000).map(|b| (b * i % 251) as u8));
+        bytes
+    };
+    for i in 1..=6 {
+        std::fs::write(pages.path().join(format!("{i}.jpg")), page(i)).unwrap();
+    }
+    let done = std::process::Command::new(rar)
+        .current_dir(pages.path())
+        .args(["a", "-idq", "-m0", "-s-", "-v10000b"])
+        .arg(books.path().join("分割.rar"))
+        .arg("*.jpg")
+        .status()
+        .unwrap();
+    assert!(done.success());
+    let first = std::fs::read_dir(books.path())
+        .unwrap()
+        .map(|f| f.unwrap().path())
+        .min()
+        .unwrap();
+    assert!(std::fs::read_dir(books.path()).unwrap().count() > 6);
+    let spools = tempfile::tempdir().unwrap();
+    let book = nsh_app_image_viewer_nsh::data::archive::Book::open(&first, spools.path())?;
+    assert_eq!(book.len(), 6);
+    for i in (0..6).rev() {
+        assert!(book.read(i)? == page(i + 1), "page {}", i + 1);
+    }
+    Ok(())
+}
+
 /// Files deleted by a test go here, not to this computer's Recycle Bin.
 fn bin() -> &'static Path {
     nsh_app_image_viewer_nsh::data::trash::STAND_IN
