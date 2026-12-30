@@ -141,7 +141,6 @@ pub fn details(h: Shelf) -> View {
                     }))
             },
         )
-        .otherwise(|| ui::caption("本を選ぶと、ここに詳細が出ます。"))
     };
     ui::side_panel("詳細")
         .child(when(move || several.with(|b| b.len() > 1), move || together(several)).otherwise(one))

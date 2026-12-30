@@ -19,6 +19,11 @@ pub fn shelf(h: Shelf) -> View {
     const ROOM: f32 = 560.;
     /// Narrower, the bar has only the icons of some buttons.
     const WIDE: f32 = 660.;
+    let detailed = computed(move || h.has_details() && s.settings.with(|s| s.details));
+    // What the panel leaves the covers. It comes with the first book, and they
+    // are laid out for it at once, not again after it.
+    let whole = signal(0f32);
+    let room = computed(move || whole.get() - if detailed.get() { size::PANEL } else { 0. });
     view()
         .absolute()
         .inset_0()
@@ -32,6 +37,7 @@ pub fn shelf(h: Shelf) -> View {
                 .on_layout(move |b: &Bounds<Points>| {
                     let w = f32::from(b.size.width);
                     if w > 0. {
+                        whole.set(w);
                         h.roomy.set(w >= ROOM);
                         h.wide.set(w >= WIDE)
                     }
@@ -49,8 +55,8 @@ pub fn shelf(h: Shelf) -> View {
                         .child(when(h.choosing, move || chooser(h)).otherwise(move || toolbar(h))),
                 )
                 .child(
-                    view().flex_1().min_h_0().flex_row().child(books(h)).child(when(
-                        move || h.roomy.get() && s.settings.with(|s| s.details),
+                    view().flex_1().min_h_0().flex_row().child(books(h, room)).child(when(
+                        detailed,
                         move || crate::details::details(h),
                     )),
                 ),
@@ -207,6 +213,7 @@ fn chooser(h: Shelf) -> View {
 fn toolbar(h: Shelf) -> View {
     let s = h.state;
     let none = computed(move || h.shown().is_empty());
+    let able = computed(move || h.has_details());
     ui::tools()
         .child(ui::segmented(
             "並べ替え",
@@ -218,16 +225,16 @@ fn toolbar(h: Shelf) -> View {
             ui::text_button("選択", None, false, move || h.choose(true))
                 .disabled(move || none.get()),
         )
-        // On only while the panel shows; off where it has no room.
+        // On only while the panel shows; off where it has no room or no book.
         .child(
             ui::tool(
                 Tool {
-                    selected: Some(Rc::new(move || h.roomy.get() && s.settings.with(|s| s.details))),
+                    selected: Some(Rc::new(move || able.get() && s.settings.with(|s| s.details))),
                     ..Tool::new("詳細", Glyph::Panel).keys(move || s.key_names(Action::Details))
                 },
                 move || h.flip_details(),
             )
-            .disabled(move || !h.roomy.get()),
+            .disabled(move || !able.get()),
         )
         // The same button while it works: it keeps the focus.
         .child(ui::tool(
@@ -242,11 +249,10 @@ fn toolbar(h: Shelf) -> View {
         ))
 }
 
-fn books(h: Shelf) -> View {
+fn books(h: Shelf, room: Memo<f32>) -> View {
     let s = h.state;
     let shown = computed(move || h.shown());
     let count = move || shown.with(|b| b.len());
-    let room = signal(0f32);
     // As many columns as fit at the narrowest cover, sharing what is left.
     let columns = computed(move || {
         let room = room.get() - 2. * size::INSET;
@@ -547,10 +553,8 @@ fn books(h: Shelf) -> View {
         .min_w_0()
         .min_h_0()
         .on_layout(move |b: &Bounds<Points>| {
-            let w = f32::from(b.size.width);
-            if w > 0. {
-                height.set(b.size.height.0);
-                room.set(w)
+            if b.size.width.0 > 0. {
+                height.set(b.size.height.0)
             }
         })
         .child(when(move || count() > 0, move || dynamic(grid)).otherwise(move || nothing(h)))

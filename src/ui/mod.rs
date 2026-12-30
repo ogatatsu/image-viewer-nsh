@@ -580,25 +580,32 @@ pub fn log_row(
         )
 }
 
-/// The slider through a book, running the way it is read.
+/// The slider through a book's pages, from the first, running the way it is
+/// read. `change` hears of the page and whether the pointer drags to it: a key
+/// or a screen reader goes one page on or back.
 pub fn page_slider(
     value: impl Fn() -> f64 + 'static,
     max: impl Fn() -> f64 + 'static,
     rtl: impl Fn() -> bool + 'static,
-    change: impl Fn(f64) + 'static,
+    change: impl Fn(f64, bool) + 'static,
 ) -> impl IntoElement {
+    let dragging = stored(false);
     view()
         .flex_1()
         .min_w(px(80.))
+        .on_touch(move |e: &nsh_core::TouchEvent| {
+            dragging.replace(matches!(e.phase, nsh_core::TouchPhase::Start | nsh_core::TouchPhase::Move));
+        })
         .direction(move || if rtl() { LayoutDirection::Rtl } else { LayoutDirection::Ltr })
         .child(
             slider()
                 .accessibility_label("ページ")
                 .value(move || Some(SliderValue::Single(value())))
+                .min(1.)
                 .max(max)
                 .on_change(move |v: &SliderValue| {
                     if let SliderValue::Single(v) = v {
-                        change(*v)
+                        change(*v, dragging.get())
                     }
                 })
                 .w_full()
@@ -1173,7 +1180,11 @@ pub fn empty(
         .child(icon_of(glyph, EMPTY_ICON, || theme().muted_foreground))
         .child(heading(title).text_center())
         .child(caption(detail).text_center().max_w(px(420.)))
-        .child(view().flex_row().flex_wrap().justify_center().gap_2().pt_2().children(actions))
+        .child(choices(actions).pt_2())
+}
+/// What can be done where there is nothing to show, side by side.
+pub fn choices(actions: Vec<AnyElement>) -> View {
+    view().flex_row().flex_wrap().justify_center().gap_2().children(actions)
 }
 /// A bar along an edge of the window.
 pub fn bar() -> View {
@@ -1185,6 +1196,11 @@ pub fn bar() -> View {
         .gap_2()
         .px(px(INSET))
         .bg(|| theme().background)
+}
+
+/// The foot of a dialog, on the dialog's own color.
+pub fn foot() -> View {
+    bar().bg(clear)
 }
 
 /// Tools of a bar that come and go together.

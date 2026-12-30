@@ -46,7 +46,7 @@ pub fn dialog(s: State) -> impl IntoElement {
                 .children((!detail.is_empty()).then(|| ui::caption(detail).pb_1()))
                 .children(rows.map(move |a| row(e, a)))
         })),
-        ui::bar()
+        ui::foot()
             .child(ui::text_button("すべて初期設定に戻す…", None, false, move || {
                 spawn(async move {
                     let answer = nsh_base::alert_dialog()

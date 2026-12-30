@@ -71,7 +71,7 @@ pub fn picker(s: State, pick: Pick) -> impl IntoElement {
         title,
         close,
         view().gap_0p5().children(rows),
-        ui::bar()
+        ui::foot()
             .child(ui::caption(hint).flex_1())
             .child(ui::text_button("キャンセル", None, false, close)),
     )
@@ -134,7 +134,7 @@ pub fn namer(s: State, n: Naming) -> impl IntoElement {
             ))
             .children(hint)
             .child(dynamic(move || wrong.get().map(ui::field_error))),
-        ui::bar()
+        ui::foot()
             .child(view().flex_1())
             .child(ui::text_button("キャンセル", None, false, close))
             .child(
@@ -372,7 +372,7 @@ pub fn history(s: State) -> impl IntoElement {
         "ファイル操作の履歴",
         close,
         view().flex_1().min_h_0().child(when(move || count.get() > 0, rows).otherwise(none)),
-        ui::bar()
+        ui::foot()
             .child(ui::text_button("履歴を消す…", None, false, clear).disabled(move || count.get() == 0))
             .child(view().flex_1())
             .child(ui::text_button("閉じる", None, false, close)),

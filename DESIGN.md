@@ -63,7 +63,7 @@ the pointer on the others. A book that has a tab, of
 whichever shelf, has a badge at the bottom left of its cover, with an icon and
 "開いています", which is read out after the title. On the right a 248 point panel says what is known
 of the book in focus; it can be put away, and leaves by itself when the covers
-need the room; its button is off then. With one book chosen it tells of that
+need the room or there are none; its button is off then. With one book chosen it tells of that
 one, wherever the focus is; with several of them together: how many, their size,
 their titles. What is done to a chosen book, by key or menu, is done to all that
 are chosen. The search stays in the bar
@@ -123,7 +123,7 @@ with the cover alone; that button is off page by page. The pages are no stop of
 Tab, as the keys turn them anyway. A right click on them has the shelf's menu for the
 book; the menu of its tab, which the keyboard reaches, shows it in Explorer renames
 and moves it. Moving is there only for books of the shelf. A wide page is a spread by itself. Transparent pages lie on white paper, in dark too. The slider runs the
-way the book is read. The book can be deleted from its bar, always after a
+way the book is read, and counts pages, as it is read out; a key goes a spread on. The book can be deleted from its bar, always after a
 question; its tab closes, and comes back in its place and at its page if the file could not go. In full screen the
 strip and the bar leave the page. Each comes back by itself: when the pointer
 touches its edge, until it is 12 points clear of it, or when Tab brings the
@@ -153,7 +153,8 @@ is none, and then the key and turning say "最後の本です" or "最初の本�
 as that. The other book takes the place of this one in its tab, whatever other tabs have it
 open. Gone back to in the same tab, a book is at the page it was left
 at. Books passed this way are not closed tabs. A book that does not open has both buttons
-beside the others.
+on the same sides, the next one as the primary, over what can be done to the file. Turning
+there offers the book beside it, as past an end.
 
 A book not opened from a shelf has those of its folder beside it, by name.
 
@@ -166,7 +167,7 @@ is only taken after a question in the row itself, which says where the other wor
 two have one name; one with a fixed use says why
 not. Changes hold at once and are saved: there is nothing to confirm, so the button that
 closes a dialog like this is never the primary one, and those at the start of its
-foot are filled, in line with the contents. The button
+foot are filled, in line with the contents. The foot has the dialog's own color. The button
 for the first keys shows only on a changed row, in room of its own before the keys, so no row
 moves and the pluses line up with the close button. Tips and spoken hints name the keys as they are now, with the characters
 of the keyboard in use. No shortcut runs while the dialog is open.

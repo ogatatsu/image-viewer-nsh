@@ -143,9 +143,13 @@ impl Shelf {
 
     // Choosing.
 
-    /// Shows the details or puts them away, where there is room for them.
+    /// Whether the details can show: there is room, and a book to tell of.
+    pub fn has_details(self) -> bool {
+        self.roomy.get() && !self.shown().is_empty()
+    }
+    /// Shows the details or puts them away, where they can show.
     pub fn flip_details(self) {
-        if self.roomy.get_untracked() {
+        if untracked(|| self.has_details()) {
             self.state.set(|s| s.details = !s.details)
         }
     }

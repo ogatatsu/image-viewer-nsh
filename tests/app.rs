@@ -2515,6 +2515,112 @@ fn a_book_that_does_not_open_can_be_passed() -> Test {
     app.wait_for("1 / 2")
 }
 #[test]
+fn turning_passes_a_book_that_does_not_open() -> Test {
+    let (library, mut app) = series()?;
+    std::fs::write(library.path().join("2b.zip"), "junk").unwrap();
+    open(&mut app, "label:1a")?;
+    app.wait_for("1 / 2")?;
+    app.press_key("n")?;
+    app.wait_for("この本を開けません")?;
+    app.wait(PAUSE)?;
+    app.press_key("left")?;
+    app.wait_for("label:次の本を開く")?;
+    app.wait(PAUSE)?;
+    app.press_key("left")?;
+    app.wait_for("1 / 4")?;
+    // Back over it, to the last page of the one before.
+    app.press_key("p")?;
+    app.wait_for("この本を開けません")?;
+    app.wait(PAUSE)?;
+    app.press_key("right")?;
+    app.wait_for("label:前の本を開く")?;
+    app.wait(PAUSE)?;
+    app.press_key("right")?;
+    app.wait_for("2 / 2")
+}
+#[test]
+fn a_book_that_does_not_open_has_its_neighbours_on_their_sides() -> Test {
+    let (library, mut app) = series()?;
+    std::fs::write(library.path().join("2b.zip"), "junk").unwrap();
+    open(&mut app, "label:2b")?;
+    app.wait_for("この本を開けません")?;
+    let x = |app: &Headless, name: &str| app.screen().layout(name).map(|l| l.unwrap().bounds.origin.x.0);
+    // Read from right to left the next is on the left.
+    assert!(x(&app, "text:次の本")? < x(&app, "text:前の本")?);
+    Ok(())
+}
+#[test]
+fn the_slider_counts_pages_and_a_key_goes_a_spread_on() -> Test {
+    let library = library();
+    let mut app = shelf_with_keys(&library)?;
+    open(&mut app, "label:本 2")?;
+    app.wait_for("1 / 9")?;
+    let says = |app: &Headless| app.screen().accessibility(Some("label:ページ")).map(|n| n.and_then(|n| n.value));
+    assert_eq!(says(&app)?.as_deref(), Some("1"));
+    app.press_key("left")?;
+    app.wait_for("2-3 / 9")?;
+    // Up goes on where the slider has the focus, and back anywhere else.
+    for _ in 0..20 {
+        app.press_key("tab")?;
+        app.press_key("up")?;
+        app.wait(Duration::from_millis(50))?;
+        if says(&app)?.as_deref() == Some("4") {
+            break;
+        }
+        app.press_key("end")?;
+        app.press_key("home")?;
+        app.press_key("left")?;
+        app.wait_for("2-3 / 9")?;
+    }
+    app.wait_for("4-5 / 9")?;
+    for (key, shows, value) in [
+        ("up", "6-7 / 9", "6"),
+        ("down", "4-5 / 9", "4"),
+        ("end", "8-9 / 9", "9"),
+        // At an end the keys are the reader's own again.
+        ("right", "6-7 / 9", "6"),
+        ("home", "1 / 9", "1"),
+    ] {
+        app.press_key(key)?;
+        app.wait_for(shows)?;
+        assert_eq!(says(&app)?.as_deref(), Some(value), "after {key}");
+    }
+    Ok(())
+}
+#[test]
+fn the_slider_dragged_shows_the_spread_under_the_pointer() -> Test {
+    let library = library();
+    let mut app = shelf(&library)?;
+    open(&mut app, "label:本 2")?;
+    app.wait_for("1 / 9")?;
+    let x = |app: &Headless| app.screen().layout("label:ページ").map(|l| l.unwrap().bounds.origin.x.0);
+    let first = x(&app)?;
+    app.press_key("end")?;
+    app.wait_for("8-9 / 9")?;
+    let page = (x(&app)? - first) / 8.;
+    app.press_key("home")?;
+    app.wait_for("1 / 9")?;
+    // To the second page of a spread, and not on to the next one.
+    app.drag("label:ページ", Point::new(Points(page * 2.), Points(0.)), Default::default())?;
+    app.wait_for("2-3 / 9")?;
+    app.wait(Duration::from_millis(100))?;
+    app.wait_for("2-3 / 9")
+}
+#[test]
+fn the_details_are_away_where_there_are_no_books() -> Test {
+    let library = library();
+    let mut app = shelf(&library)?;
+    app.wait_for("ページ数")?;
+    app.press("お気に入り")?;
+    app.wait_for("お気に入りはまだありません")?;
+    app.wait_for_gone("role:group[詳細]", GONE)?;
+    assert!(!app.screen().enabled("label:詳細")?);
+    // The key changes nothing behind the scenes.
+    app.press_key("i")?;
+    app.press("すべて")?;
+    app.wait_for("ページ数")
+}
+#[test]
 fn a_deleted_book_is_passed_over() -> Test {
     bin();
     let (library, mut app) = series()?;

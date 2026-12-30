@@ -245,6 +245,28 @@ impl Reader {
             self.page.set(s.first)
         }
     }
+    /// Where the slider is: at the first page of the spread, and at its end
+    /// with the last one.
+    fn slid(self) -> usize {
+        let index = self.index();
+        self.spreads.with(|s| match s.get(index) {
+            Some(last) if index + 1 == s.len() => last.last() + 1,
+            Some(spread) => spread.first + 1,
+            None => 1,
+        })
+    }
+    /// The slider asks for a page. A step to the other page of the spread on
+    /// screen goes on to the spread beyond it.
+    fn slide(self, to: usize, dragged: bool) {
+        let (now, index) = untracked(|| (self.slid(), self.index()));
+        let there = self.spreads.with_untracked(|s| place_of(s, to.saturating_sub(1)));
+        self.show(match to.cmp(&now) {
+            _ if dragged || there != index => there,
+            std::cmp::Ordering::Greater => index + 1,
+            std::cmp::Ordering::Less => index.saturating_sub(1),
+            std::cmp::Ordering::Equal => index,
+        })
+    }
     /// Turns `by` spreads in reading order.
     pub fn turn(self, by: isize) {
         self.stir();
@@ -252,7 +274,8 @@ impl Reader {
     }
     fn go(self, by: isize) {
         let (index, count) = untracked(|| (self.index(), self.count()));
-        if count == 0 {
+        // One that did not open has no pages, and is passed like an end.
+        if count == 0 && !self.phase.with_untracked(|p| matches!(p, Phase::Failed(_))) {
             return;
         }
         let past = if by > 0 { index + 1 >= count } else { index == 0 };
@@ -890,19 +913,24 @@ fn message(r: Reader) -> Option<AnyElement> {
             let reveal = ui::text_button("エクスプローラーで表示", None, false, move || {
                 r.state.reveal(shown.clone())
             });
-            let step = |label, way| {
-                ui::text_button(label, None, false, move || r.step(way))
-                    .disabled(move || r.beside(way).is_none())
+            // On the sides they are on at the ends of the slider.
+            let rtl = r.rtl.get();
+            let step = |left: bool| {
+                let on = left == rtl;
+                let (label, way) = if on { ("次の本", 1) } else { ("前の本", -1) };
+                let glyph = if left { Glyph::SkipLeft } else { Glyph::SkipRight };
+                let there = r.beside(way).is_some();
+                ui::text_button(label, Some(glyph), on && there, move || r.step(way))
+                    .disabled(!there)
                     .into_element()
             };
-            let mut actions =
-                vec![step("前の本", -1), step("次の本", 1), close.into_element(), reveal.into_element()];
+            let mut actions = vec![close.into_element(), reveal.into_element()];
             // A folder's default app is Explorer, which is there already.
             if e != loader::NOTHING {
                 let outside = ui::text_button("標準のアプリで開く", None, false, move || {
                     r.state.open_outside(path.clone())
                 });
-                actions.insert(3, outside.into_element());
+                actions.insert(1, outside.into_element());
                 let delete = ui::danger_button("ファイルを削除…", || true, move || r.delete());
                 actions.push(delete.into_element())
             }
@@ -911,8 +939,9 @@ fn message(r: Reader) -> Option<AnyElement> {
                     Glyph::Alert,
                     "この本を開けません",
                     explain(&e),
-                    actions,
+                    vec![step(true), step(false)],
                 )
+                    .child(ui::choices(actions))
                     .absolute()
                     .inset_0()
                     .into_element(),
@@ -958,10 +987,10 @@ fn controls(r: Reader) -> View {
         )
         .child(beyond(r, true))
         .child(ui::page_slider(
-            move || r.index() as f64,
-            move || r.count().saturating_sub(1).max(1) as f64,
+            move || r.slid() as f64,
+            move || r.sizes.with(|s| s.len()).max(1) as f64,
             move || r.rtl.get(),
-            move |v| r.show(v as usize),
+            move |page, dragged| r.slide(page as usize, dragged),
         ))
         .child(beyond(r, false))
         .child(ui::segmented(
