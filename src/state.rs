@@ -1158,13 +1158,15 @@ impl State {
             }
         })
     }
-    /// The same as the app is to end; back once nothing is on its way.
-    pub async fn stop_to_close(self) {
+    /// The same as the app is to end; back once nothing is on its way: whether
+    /// it still is to then, as nothing is left to tell.
+    pub async fn stop_to_close(self) -> bool {
         self.closing.set(true);
         self.stop_moving();
         while self.moving.with_untracked(|m| m.is_some()) {
             timer(Duration::from_millis(20)).await
         }
+        self.closing.get_untracked()
     }
     /// Lets the deletion under way, or the way back of one, end, as the app is to: whether it still is
     /// then, as nothing is left to tell.
@@ -1266,12 +1268,17 @@ impl State {
         if let Some(shelf) = self.every_shelf().into_iter().find(|s| Some(s.id) == from) {
             shelf.forget(&gone, failed.is_empty())
         }
+        failed.retain(|(_, e)| *e != moving::Failure::Stopped);
+        // The window stays to tell of what did not go, as in deleting. Before
+        // the move is over: who closes it looks then.
+        if !failed.is_empty() {
+            self.closing.set(false)
+        }
         self.moving.set(None);
         self.rescan();
         if self.closing.get_untracked() {
             return;
         }
-        failed.retain(|(_, e)| *e != moving::Failure::Stopped);
         if !failed.is_empty() {
             let (title, mut about) = (
                 if undo {

@@ -117,7 +117,8 @@ pub fn App() -> impl IntoElement {
 }
 
 /// Asks whether to call off the move under way and close; if so, back once
-/// nothing is on its way.
+/// nothing is on its way. False too if a book could not be moved: the window
+/// stays to tell of it.
 async fn stops(s: State) -> bool {
     let answer = nsh_base::alert_dialog()
         .title("移動を中止して閉じますか？")
@@ -130,8 +131,7 @@ async fn stops(s: State) -> bool {
     if !answer.is_ok_and(|a| a.action.as_deref() == Some("stop")) {
         return false;
     }
-    s.stop_to_close().await;
-    true
+    s.stop_to_close().await
 }
 
 /// Asks whether to close though something could not be saved.
