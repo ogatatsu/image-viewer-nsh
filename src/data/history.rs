@@ -3,6 +3,7 @@
 use serde::{Deserialize, Serialize};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -42,8 +43,59 @@ fn insist<T>(work: impl Fn() -> io::Result<T>) -> io::Result<T> {
     }
     work()
 }
+/// What is to go into the history. It stays here until it is there: also while
+/// it is being written, which may fail.
+#[derive(Clone, Default)]
+pub struct Log(Arc<(Mutex<()>, Mutex<Waiting>)>);
+#[derive(Default)]
+struct Waiting {
+    entries: Vec<Entry>,
+    /// They could not be written when that was last tried.
+    failed: bool,
+}
+impl Log {
+    /// One at a time writes the file, or takes it away.
+    fn turn(&self) -> MutexGuard<'_, ()> {
+        self.0.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+    /// Never held for long, unlike the turn.
+    fn waiting(&self) -> MutexGuard<'_, Waiting> {
+        self.0.1.lock().unwrap_or_else(|e| e.into_inner())
+    }
+    pub fn push(&self, entries: Vec<Entry>) {
+        self.waiting().entries.extend(entries)
+    }
+    pub fn is_empty(&self) -> bool {
+        self.waiting().entries.is_empty()
+    }
+    /// Whether some of it could not be written.
+    pub fn is_unsaved(&self) -> bool {
+        let waiting = self.waiting();
+        waiting.failed && !waiting.entries.is_empty()
+    }
+    /// Writes all that waits, once a write under way is done. Blocks.
+    pub fn write(&self, path: &Path) {
+        let _turn = self.turn();
+        let entries = self.waiting().entries.clone();
+        let done = add(path, &entries);
+        let mut waiting = self.waiting();
+        waiting.failed = done.is_err();
+        match done {
+            Ok(()) => drop(waiting.entries.drain(..entries.len())),
+            Err(e) => log::warn!("history: {e}"),
+        }
+    }
+    /// Clears the history, and what was still to go into it. Blocks.
+    pub fn clear(&self, path: &Path) -> io::Result<()> {
+        let _turn = self.turn();
+        let many = self.waiting().entries.len();
+        clear(path)?;
+        self.waiting().entries.drain(..many);
+        Ok(())
+    }
+}
 /// Adds them at the end. Blocks.
-pub fn add(path: &Path, entries: &[Entry]) -> io::Result<()> {
+fn add(path: &Path, entries: &[Entry]) -> io::Result<()> {
     if entries.is_empty() {
         return Ok(());
     }
@@ -77,7 +129,7 @@ pub fn read(path: &Path) -> io::Result<Vec<Entry>> {
     };
     Ok(bytes.split(|b| *b == b'\n').rev().filter_map(|l| serde_json::from_slice(l).ok()).collect())
 }
-pub fn clear(path: &Path) -> io::Result<()> {
+fn clear(path: &Path) -> io::Result<()> {
     match insist(|| std::fs::remove_file(path)) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
         other => other,
@@ -87,6 +139,35 @@ pub fn clear(path: &Path) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn what_is_being_written_waits_until_it_is() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("history.jsonl");
+        let entry = |at| Entry { at, act: Act::Delete, from: "本.zip".into(), to: None, why: None };
+        let log = Log::default();
+        log.push(vec![entry(1)]);
+        std::fs::write(&path, "").unwrap();
+        let held = std::fs::OpenOptions::new().read(true).share_mode(1).open(&path).unwrap();
+        std::thread::scope(|s| {
+            s.spawn(|| log.write(&path));
+            std::thread::sleep(Duration::from_millis(50));
+            assert!(!log.is_empty());
+            // Another, as the app ends: it knows of what the first had.
+            log.push(vec![entry(2)]);
+            log.write(&path);
+            assert!(log.is_unsaved());
+        });
+        drop(held);
+        // Each goes in once, however many ask.
+        std::thread::scope(|s| (0..4).for_each(|_| drop(s.spawn(|| log.write(&path)))));
+        assert!(log.is_empty() && !log.is_unsaved());
+        assert_eq!(read(&path).unwrap(), [entry(2), entry(1)]);
+        log.push(vec![entry(3)]);
+        log.clear(&path).unwrap();
+        log.write(&path);
+        assert_eq!(read(&path).unwrap(), []);
+    }
     #[test]
     fn entries_add_up_and_a_torn_line_costs_only_itself() {
         let dir = tempfile::tempdir().unwrap();

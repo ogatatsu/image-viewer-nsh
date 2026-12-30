@@ -2,6 +2,7 @@
 //! directory in the environment, which is the whole process's.
 use nsh_app_image_viewer_nsh::App;
 use nsh_app_image_viewer_nsh::data::store::{self, Settings, Sort};
+use nsh_app_image_viewer_nsh::data::trash::STAND_IN;
 use nsh_engine::{EngineConfig, Environment, Os, Points, Root, Size};
 use nsh_testing::{DialogAnswer, Headless};
 use std::os::windows::fs::OpenOptionsExt;
@@ -66,9 +67,32 @@ fn what_could_not_be_saved_is_told_and_saved_later() -> Result<(), String> {
     app.wait(Duration::from_millis(200))?;
     assert_eq!(app.window_ids()?.len(), 1);
     drop(held);
+    app.press("もう一度保存")?;
+    until(&mut app, |_| sort() == Sort::Name)?;
+    app.wait_for_gone(TOLD, Duration::from_secs(5))?;
+    // Closed as the history is tried again, which has not failed yet.
+    let bin = tempfile::tempdir().unwrap();
+    STAND_IN.get_or_init(|| bin.path().to_owned());
+    let history = dir.path().join("history.jsonl");
+    std::fs::write(&history, "").unwrap();
+    let held = std::fs::OpenOptions::new().read(true).share_mode(1).open(&history).unwrap();
+    app.press("label:本 1 >> nth=0")?;
+    app.press_key("delete")?;
+    until(&mut app, |app| app.pending_dialog().is_some())?;
+    app.answer_dialog(DialogAnswer::Press("ごみ箱へ移す".into()))?;
+    until(&mut app, |app| app.wait_for(TOLD).is_ok())?;
+    app.press("もう一度保存")?;
+    // A save begins half a second after it is asked for.
+    app.wait(Duration::from_millis(600))?;
+    app.press_window_close("main")?;
+    until(&mut app, |app| app.pending_dialog().is_some() || app.window_ids().is_ok_and(|w| w.is_empty()))?;
+    assert_eq!(app.pending_dialog().and_then(|d| d.title.clone()).as_deref(), Some("保存せずに閉じますか？"));
+    app.answer_dialog(DialogAnswer::Press("開いたままにする".into()))?;
+    app.wait(Duration::from_millis(200))?;
+    drop(held);
     // And one that can be is, with nothing to ask about.
     app.press_window_close("main")?;
     until(&mut app, |app| app.window_ids().is_ok_and(|w| w.is_empty()))?;
-    assert_eq!(sort(), Sort::Name);
+    assert_eq!(nsh_app_image_viewer_nsh::data::history::read(&history).unwrap().len(), 1);
     Ok(())
 }

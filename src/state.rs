@@ -1,5 +1,5 @@
 //! What the window shows and what is remembered, shared by its screens.
-use crate::data::history::{self, Act, Entry};
+use crate::data::history::{Act, Entry, Log};
 use crate::data::library::{self, Item};
 use crate::data::loader::Loader;
 use crate::data::moving::{self, Job};
@@ -89,8 +89,8 @@ struct Kept {
     saving: Turns,
     /// The last save failed.
     unsaved: bool,
-    /// What is still to go into the history, as that failed.
-    unlogged: Vec<Entry>,
+    /// What is still to go into the history.
+    log: Log,
     save: async_channel::Sender<()>,
     scans: async_channel::Sender<Scan>,
     /// The books, and the shelf they were chosen on.
@@ -458,7 +458,7 @@ impl State {
                 saves: 0,
                 saving: Turns::default(),
                 unsaved: false,
-                unlogged: vec![],
+                log: Log::default(),
                 save,
                 scans,
                 deletes,
@@ -613,9 +613,9 @@ impl State {
     /// left unsaved. Blocks.
     pub fn save_now(self) -> bool {
         self.wrote(self.writing()());
-        let (path, entries) = self.kept.with(|k| (k.paths.history(), std::mem::take(&mut k.unlogged)));
-        let done = history::add(&path, &entries);
-        self.added(entries, done);
+        let (path, log) = self.kept.with(|k| (k.paths.history(), k.log.clone()));
+        log.write(&path);
+        self.note_unsaved();
         !self.unsaved.get_untracked()
     }
     /// Takes in what came of a save: `None` if a later one was done before.
@@ -626,7 +626,7 @@ impl State {
         }
     }
     fn note_unsaved(self) {
-        let unsaved = self.kept.with(|k| k.unsaved || !k.unlogged.is_empty());
+        let unsaved = self.kept.with(|k| k.unsaved || k.log.is_unsaved());
         batch(|| {
             self.unsaved.set(unsaved);
             self.tell_unsaved.set(unsaved)
@@ -1403,31 +1403,23 @@ impl State {
 
     /// Adds them to the history, after those that could not be before.
     async fn log(self, entries: Vec<Entry>) {
-        let (path, mut all) = self.kept.with(|k| (k.paths.history(), std::mem::take(&mut k.unlogged)));
-        all.extend(entries);
-        if all.is_empty() {
+        let (path, log) = self.kept.with(|k| (k.paths.history(), k.log.clone()));
+        log.push(entries);
+        if log.is_empty() {
             return;
         }
-        let add = {
-            let all = all.clone();
-            move || history::add(&path, &all)
-        };
-        let done = blocking(add).await.unwrap_or_else(|_| Err(std::io::ErrorKind::Other.into()));
-        self.added(all, done);
+        let _ = blocking(move || log.write(&path)).await;
+        self.note_unsaved();
         self.logged.update(|n| *n += 1)
     }
-    /// Keeps the entries for later if they could not be added.
-    fn added(self, entries: Vec<Entry>, done: std::io::Result<()>) {
-        if let Err(e) = done {
-            log::warn!("history: {e}");
-            self.kept.with(|k| k.unlogged.splice(0..0, entries).for_each(drop));
+    /// Clears the history, with what is still to go into it.
+    pub async fn clear_log(self) {
+        let (path, log) = self.kept.with(|k| (k.paths.history(), k.log.clone()));
+        if let Err(e) = blocking(move || log.clear(&path)).await.unwrap_or(Ok(())) {
+            log::warn!("history: {e}")
         }
-        self.note_unsaved()
-    }
-    /// The history was cleared: what is still to go into it too.
-    pub fn forget_log(self) {
-        self.kept.with(|k| k.unlogged.clear());
-        self.note_unsaved()
+        self.note_unsaved();
+        self.logged.update(|n| *n += 1)
     }
     pub fn history_file(self) -> PathBuf {
         self.kept.with(|k| k.paths.history())

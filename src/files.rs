@@ -255,12 +255,7 @@ pub fn history(s: State) -> impl IntoElement {
                 .show()
                 .await;
             if answer.is_ok_and(|a| a.action.as_deref() == Some("clear")) {
-                let file = s.history_file();
-                match blocking(move || history::clear(&file)).await {
-                    Ok(Ok(())) => s.forget_log(),
-                    other => log::warn!("history: {other:?}"),
-                }
-                s.logged.update(|n| *n += 1)
+                s.clear_log().await
             }
         });
     };
