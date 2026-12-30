@@ -88,7 +88,8 @@ fn role(name: &str, otherwise: fn() -> AdaptiveColor) -> AdaptiveColor {
 pub fn selected_bg() -> AdaptiveColor {
     role("selected", || theme().primary.opacity(0.2))
 }
-/// How far a book was read, on its cover: readable on white paper and black.
+/// The frame and the check of a chosen book, on its cover: seen on white paper
+/// and black.
 fn mark_bg() -> AdaptiveColor {
     role("mark", || theme().primary)
 }
