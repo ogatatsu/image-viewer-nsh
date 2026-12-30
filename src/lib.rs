@@ -634,7 +634,7 @@ fn bind_keys(s: State, window: WindowRef) {
         if s.active.get().is_none() {
             s.shelf.get();
             let h = s.here();
-            bind(Action::Rescan, once, Rc::new(move || s.rescan()));
+            bind(Action::Rescan, once, Rc::new(move || s.refresh()));
             bind(Action::Search, once, Rc::new(move || h.search.focus()));
             bind(Action::ChooseAll, once, Rc::new(move || h.choose_all()));
             bind(Action::Details, once, Rc::new(move || h.flip_details()));

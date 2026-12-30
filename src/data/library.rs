@@ -2,7 +2,9 @@
 use super::{archive, natural};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
-use std::time::UNIX_EPOCH;
+use std::sync::OnceLock;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, UNIX_EPOCH};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Item {
@@ -26,9 +28,17 @@ pub struct Found {
     pub unread: Vec<PathBuf>,
 }
 
+/// Every scan rests first, and is counted: for tests, which have no slow drive.
+#[doc(hidden)]
+pub static SLOWLY: OnceLock<(Duration, AtomicUsize)> = OnceLock::new();
+
 /// Every archive under `root`, and every folder that holds pictures itself.
 /// `None` when the folder cannot be read (a drive that is not connected).
 pub fn scan(root: &Path) -> Option<Found> {
+    if let Some((rest, begun)) = SLOWLY.get() {
+        begun.fetch_add(1, Ordering::Relaxed);
+        std::thread::sleep(*rest)
+    }
     std::fs::read_dir(root).ok()?;
     let mut out = Found::default();
     walk(root, 0, &mut out);

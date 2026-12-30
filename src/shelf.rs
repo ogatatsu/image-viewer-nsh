@@ -238,11 +238,7 @@ fn toolbar(h: Shelf) -> View {
                 busy: Some(Rc::new(move || s.scanning.get())),
                 ..Tool::new("", Glyph::Refresh).keys(move || s.key_names(Action::Rescan))
             },
-            move || {
-                if !s.scanning.get_untracked() {
-                    s.rescan()
-                }
-            },
+            move || s.refresh(),
         ))
 }
 
@@ -625,7 +621,7 @@ fn nothing(h: Shelf) -> impl IntoElement {
             if folder.is_some() {
                 about += "もう使わないフォルダは、登録を解除できます。"
             }
-            let again = ui::text_button("再読み込み", Some(Glyph::Refresh), false, move || s.rescan());
+            let again = ui::text_button("再読み込み", Some(Glyph::Refresh), false, move || s.refresh());
             let mut actions = vec![again.into_element()];
             actions.extend(folder.map(|folder| {
                 ui::text_button("登録を解除", None, false, move || {

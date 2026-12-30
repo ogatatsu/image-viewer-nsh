@@ -705,6 +705,15 @@ impl State {
             k.broken.iter().map(|(file, aside)| (name(file), aside.clone())).collect()
         })
     }
+    /// Reads the folders again as it is asked for, unless that is under way: a
+    /// key pressed over and over would pile the scans up on a slow drive.
+    pub fn refresh(self) {
+        if !self.scanning.get_untracked() {
+            self.rescan()
+        }
+    }
+    /// The same whatever is under way, as something has changed: only the
+    /// latest scan counts.
     pub fn rescan(self) {
         let no_settings = self.no_settings();
         let folders = self.settings.with_untracked(|s| s.folders.clone());
