@@ -56,7 +56,19 @@ fn what_could_not_be_saved_is_told_and_saved_later() -> Result<(), String> {
     until(&mut app, |_| sort() == Sort::Updated)?;
     app.wait(Duration::from_millis(300))?;
     app.wait_for_gone(TOLD, Duration::from_secs(5))?;
-    // Nothing is left to ask about.
+    // Closed right after a change, before it was found that it cannot be saved.
+    let held = std::fs::OpenOptions::new().read(true).share_mode(1).open(&path).unwrap();
+    app.press("名前")?;
     app.press_window_close("main")?;
-    until(&mut app, |app| app.window_ids().is_ok_and(|w| w.is_empty()))
+    until(&mut app, |app| app.pending_dialog().is_some() || app.window_ids().is_ok_and(|w| w.is_empty()))?;
+    assert_eq!(app.pending_dialog().and_then(|d| d.title.clone()).as_deref(), Some("保存せずに閉じますか？"));
+    app.answer_dialog(DialogAnswer::Press("開いたままにする".into()))?;
+    app.wait(Duration::from_millis(200))?;
+    assert_eq!(app.window_ids()?.len(), 1);
+    drop(held);
+    // And one that can be is, with nothing to ask about.
+    app.press_window_close("main")?;
+    until(&mut app, |app| app.window_ids().is_ok_and(|w| w.is_empty()))?;
+    assert_eq!(sort(), Sort::Name);
+    Ok(())
 }

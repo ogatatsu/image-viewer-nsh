@@ -56,7 +56,6 @@ pub fn App() -> impl IntoElement {
     s.take(given(&launch()), false);
     let open = signal(true);
     let moving = computed(move || s.moving.with(|m| m.is_some()));
-    let at_work = computed(move || moving.get() || s.deleting.get() > 0);
     let asked = s.asked;
     spawn(async move {
         loop {
@@ -72,6 +71,7 @@ pub fn App() -> impl IntoElement {
         .attributes({
             let mut a = WindowAttributes::default();
             a.min_size = Some(Some(Size { width: Points(760.), height: Points(480.) }));
+            a.close_on_press = Some(false);
             a.title_bar = Some({
                 let mut bar = TitleBarOptions::default();
                 bar.style = TitleBarStyle::Hidden;
@@ -81,15 +81,10 @@ pub fn App() -> impl IntoElement {
             a
         })
         // The end of the app would cut a copy short: it asks first. A deletion
-        // it lets end. So it asks if something could not be saved.
-        .attributes(move || {
-            let mut a = WindowAttributes::default();
-            a.close_on_press = Some(!at_work.get() && !s.unsaved.get());
-            a
-        })
+        // it lets end. So it asks if something cannot be saved, which only
+        // the last save tells: the window never closes by itself.
         .on_close_press(move |_| {
-            let waits = at_work.get_untracked() || s.unsaved.get_untracked();
-            if waits && !asked.get_untracked() {
+            if !asked.get_untracked() {
                 asked.set(true);
                 spawn(async move {
                     let goes = if moving.get_untracked() {
