@@ -345,15 +345,16 @@ impl Book {
         let (path, count) = (path.to_owned(), names.len());
         let spool = Spool::start(count, spools, move |spool| {
             seven_each(&path, |name, read| {
-                if spool.closed() {
-                    return Ok(false);
-                }
+                let mut read = Until { read, closed: &spool.closed };
                 if let Some(page) = entries.iter().position(|e| e == name) {
                     let mut bytes = vec![];
-                    read.take(MAX_PAGE).read_to_end(&mut bytes)?;
+                    read.by_ref().take(MAX_PAGE).read_to_end(&mut bytes)?;
                     spool.put(page, &bytes);
                 }
-                Ok(true)
+                // The next one comes after what is not wanted too. Read here,
+                // that ends as well once the book is closed.
+                io::copy(&mut read, &mut io::sink())?;
+                Ok(())
             })
         })
         .map_err(|e| e.to_string())?;
@@ -604,15 +605,32 @@ fn seven_pages(path: &Path) -> Result<(Vec<String>, Vec<String>, bool), String> 
     let (names, entries) = pages.into_iter().unzip();
     Ok((names, entries, locked))
 }
+/// Reads until the book is closed: that is an error, so all of the work ends.
+struct Until<'a, R> {
+    read: R,
+    closed: &'a AtomicBool,
+}
+impl<R: Read> Read for Until<'_, R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if self.closed.load(Ordering::Relaxed) {
+            return Err(io::Error::other("closed"));
+        }
+        self.read.read(buf)
+    }
+}
+/// Walks a 7z's files in archive order. An error of `each` ends the walk.
 fn seven_each(
     path: &Path,
-    mut each: impl FnMut(&str, &mut dyn Read) -> io::Result<bool>,
+    mut each: impl FnMut(&str, &mut dyn Read) -> io::Result<()>,
 ) -> Result<(), String> {
     let file = SharedFile::open(path).map_err(|e| e.to_string())?;
     let mut reader = sevenz_rust2::ArchiveReader::new(file, sevenz_rust2::Password::empty())
         .map_err(|e| e.to_string())?;
     reader
-        .for_each_entries(|entry, read| Ok(each(&entry.name, read)?))
+        .for_each_entries(|entry, read| {
+            each(&entry.name, read)?;
+            Ok(true)
+        })
         .map_err(|e| e.to_string())
 }
 
@@ -740,6 +758,38 @@ pub mod tests {
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
         panic!("the unpacked pages stayed");
+    }
+    #[test]
+    fn a_seven_zip_closed_is_not_unpacked_to_its_end() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("src");
+        std::fs::create_dir_all(&src).unwrap();
+        for i in 1..=12 {
+            std::fs::write(src.join(format!("{i}.jpg")), format!("page {i}")).unwrap();
+        }
+        // Each file is a block of its own.
+        let path = dir.path().join("a.7z");
+        let mut w = sevenz_rust2::ArchiveWriter::create(&path).unwrap();
+        w.push_source_path(&src, |_| true).unwrap();
+        w.finish().unwrap();
+        let (closed, mut begun) = (AtomicBool::new(false), 0);
+        let done = seven_each(&path, |_, read| {
+            begun += 1;
+            closed.store(begun == 3, Ordering::Relaxed);
+            io::copy(&mut Until { read, closed: &closed }, &mut io::sink()).map(drop)
+        });
+        assert!(done.is_err());
+        assert_eq!(begun, 3);
+        // Nor is a file without an end.
+        let closed = AtomicBool::new(false);
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+                closed.store(true, Ordering::Relaxed)
+            });
+            let mut endless = Until { read: io::repeat(0), closed: &closed };
+            assert!(io::copy(&mut endless, &mut io::sink()).is_err());
+        });
     }
     #[test]
     fn an_unpacking_that_panics_ends_the_wait_for_its_pages() {
