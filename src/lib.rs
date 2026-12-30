@@ -402,6 +402,7 @@ fn strip(s: State) -> View {
             glyph: Glyph::Shelf,
             name: Rc::new(move || name.get().into()),
             place: Rc::new(move || h.whereabouts().into()),
+            page: Rc::new(|| "".into()),
             alike: Rc::new(move || {
                 s.shelves.with(|all| all.iter().any(|o| o.id != h.id && o.name() == name.get()))
             }),
@@ -421,13 +422,14 @@ fn strip(s: State) -> View {
     };
     let book = move |t: Tab| {
         let close: Rc<dyn Fn()> = Rc::new(move || s.close(t.id));
-        let (path, name) = (t.path.clone(), t.name.clone());
+        let (path, own, name) = (t.path.clone(), t.path.clone(), t.name.clone());
         let place: SharedString =
             path.parent().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default().into();
         let face = Face {
             glyph: Glyph::Book,
             name: Rc::new(move || t.name.clone().into()),
             place: Rc::new(move || place.clone()),
+            page: Rc::new(move || s.page_apart(t.id, &own)),
             alike: Rc::new(move || {
                 s.tabs.with(|all| all.iter().any(|o| o.id != t.id && o.name == name))
             }),
@@ -443,6 +445,8 @@ fn strip(s: State) -> View {
         let there = path.clone();
         let mut commands = commands(Some(close));
         commands.extend([
+            Command::new(Action::DuplicateTab.name(), move || s.duplicate(t.id))
+                .keys(move || s.key_name(Action::DuplicateTab)),
             Command::new("エクスプローラーで表示", move || s.reveal(there.clone())).apart(),
             reader::move_command(s, path),
         ]);
@@ -666,6 +670,7 @@ fn bind_keys(s: State, window: WindowRef) {
         bind(Action::CoverAlone, once, |r| r.flip_cover());
         bind(Action::BookFavorite, once, |r| r.flip_favorite());
         bind(Action::BookDelete, once, |r| r.delete());
+        bind(Action::DuplicateTab, once, |r| r.duplicate());
         for key in s.keys.with(|k| keys::of(k, Action::FullScreen)) {
             let full = window.clone();
             on_key_with(&key.to_string(), once, move |_| flip_full(s, &full))

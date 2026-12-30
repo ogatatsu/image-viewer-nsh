@@ -71,6 +71,7 @@ actions! {
     Direction "direction" Reader "右開き / 左開き" ["r"];
     CoverAlone "cover-alone" Reader "表紙を1ページで表示" ["c"];
     BookFavorite "book-favorite" Reader "お気に入りに追加 / 外す" ["b"];
+    DuplicateTab "duplicate-tab" Reader "タブを複製" ["ctrl+shift+d"];
     FullScreen "full-screen" Reader "全画面" ["f"];
     BookDelete "book-delete" Reader "ファイルを削除" ["delete"];
 }

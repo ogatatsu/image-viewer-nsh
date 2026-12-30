@@ -114,11 +114,12 @@ pub struct Reader {
 impl Reader {
     fn new(state: State, tab: Tab) -> Self {
         let record = state.record(&tab.path);
+        let (rtl, cover_alone) = tab.look.unwrap_or((record.rtl, record.cover_alone));
         let id = tab.id;
         let path = tab.path.clone();
         let window = current_window();
         let sizes = signal(Rc::new(vec![]));
-        let cover_alone = signal(record.cover_alone);
+        let cover_alone = signal(cover_alone);
         let page = signal(0);
         let ready = signal(HashMap::new());
         let spreads = computed(move || {
@@ -181,7 +182,7 @@ impl Reader {
             sizes,
             page,
             shown,
-            rtl: signal(record.rtl),
+            rtl: signal(rtl),
             cover_alone,
             stage,
             area: computed(move || {
@@ -271,7 +272,7 @@ impl Reader {
         }
     }
     /// What the wheel does from the book before is not for this one.
-    pub fn hush(self) {
+    fn hush(self) {
         self.stirred.replace(Instant::now());
         self.hushed.replace(true);
     }
@@ -354,6 +355,24 @@ impl Reader {
     pub fn page_name(self) -> Option<String> {
         let page = self.page.get_untracked();
         self.names.with_untracked(|n| n.get(page).cloned())
+    }
+    /// How it is read: from right to left, and the cover alone.
+    pub fn look(self) -> (bool, bool) {
+        (self.rtl.get_untracked(), self.cover_alone.get_untracked())
+    }
+    /// The pages it shows, of how many; empty until they are known.
+    pub fn pages(self) -> SharedString {
+        let total = self.sizes.with(|s| s.len());
+        match self.spreads.with(|s| s.get(self.index()).copied()) {
+            None => "".into(),
+            Some(s) if s.second.is_some() => {
+                format!("{}-{} / {total}", s.first + 1, s.last() + 1).into()
+            }
+            Some(s) => format!("{} / {total}", s.first + 1).into(),
+        }
+    }
+    pub fn duplicate(self) {
+        self.state.duplicate(self.tab.with(|t| t.id))
     }
     pub fn flip_direction(self) {
         self.set_rtl(!self.rtl.get_untracked())
@@ -926,16 +945,7 @@ fn controls(r: Reader) -> View {
     ui::bar()
         .gap_3()
         .child(
-            ui::caption(move || -> SharedString {
-                let total = r.sizes.with(|s| s.len());
-                match r.spreads.with(|s| s.get(r.index()).copied()) {
-                    None => "".into(),
-                    Some(s) if s.second.is_some() => {
-                        format!("{}-{} / {total}", s.first + 1, s.last() + 1).into()
-                    }
-                    Some(s) => format!("{} / {total}", s.first + 1).into(),
-                }
-            })
+            ui::caption(move || r.pages())
             .min_w(px(84.)),
         )
         .child(beyond(r, true))

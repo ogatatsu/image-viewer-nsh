@@ -211,17 +211,166 @@ fn closed_tabs_come_back_as_they_were() -> Test {
     // It is before the other again.
     app.press_key("ctrl+tab")?;
     app.wait_for("1 / 4")?;
-    // Closed and opened from the shelf, it is not there to come back too.
+    // Closed and opened from the shelf, it comes back all the same, where it was.
+    app.press_key("end")?;
+    app.wait_for("4 / 4")?;
     app.press_key("ctrl+w")?;
     app.wait_for("2-3 / 9")?;
     app.press("本棚")?;
     open(&mut app, "label:本 10")?;
     app.wait_for("1 / 4")?;
     app.press_key("ctrl+shift+t")?;
-    app.wait(Duration::from_millis(200))?;
+    app.wait_for("4 / 4")?;
+    app.wait_for("label:タブを閉じる >> nth=2")?;
+    Ok(())
+}
+#[test]
+fn a_book_opens_in_a_second_tab_and_the_shelf_goes_to_the_last_shown() -> Test {
+    let library = library();
+    let mut app = shelf(&library)?;
+    open(&mut app, "label:本 2")?;
+    app.wait_for("1 / 9")?;
+    app.press_key("left")?;
+    app.wait_for("2-3 / 9")?;
+    app.press("本棚")?;
+    // Behind: the shelf stays, and the first is still the one shown last.
+    app.right_click("label:本 2 >> nth=0")?;
+    app.press("別のタブで開いておく")?;
+    app.wait_for("label:タブを閉じる >> nth=1")?;
+    app.wait_for("label:本 10")?;
+    open(&mut app, "label:本 2 >> nth=0")?;
+    app.wait_for("2-3 / 9")?;
+    // The other starts at the start, and is its own.
+    app.press_key("ctrl+tab")?;
+    app.wait_for("1 / 9")?;
+    app.press_key("end")?;
+    app.wait_for("8-9 / 9")?;
+    app.press("本棚")?;
+    open(&mut app, "label:本 2 >> nth=0")?;
+    app.wait_for("8-9 / 9")?;
+    app.press_key("ctrl+shift+tab")?;
+    app.wait_for("2-3 / 9")?;
     app.wait_for("label:タブを閉じる >> nth=1")?;
     assert!(!app.screen().matches("label:タブを閉じる >> nth=2")?);
+    // Each comes back at its own page.
+    app.press_key("ctrl+w")?;
+    app.wait_for("8-9 / 9")?;
+    app.press_key("ctrl+w")?;
+    app.wait_for_gone("label:タブを閉じる", Duration::from_secs(5))?;
+    app.press_key("ctrl+shift+t")?;
+    app.wait_for("8-9 / 9")?;
+    app.press_key("ctrl+shift+t")?;
+    app.wait_for("2-3 / 9")
+}
+#[test]
+fn a_tab_is_duplicated_at_its_page_beside_it() -> Test {
+    let library = library();
+    let mut app = shelf(&library)?;
+    open(&mut app, "label:本 2")?;
+    app.wait_for("1 / 9")?;
+    app.press("本棚")?;
+    open(&mut app, "label:本 10")?;
+    app.wait_for("1 / 4")?;
+    app.press_key("ctrl+shift+tab")?;
+    app.wait_for("1 / 9")?;
+    app.press_key("left")?;
+    app.wait_for("2-3 / 9")?;
+    // The folder is all there is to say of a book with one tab.
+    let place = library.path().join("sub").display().to_string();
+    app.hover("id:tabs >> label:本 2")?;
+    app.wait_for(&format!("本 2\n{place}"))?;
+    app.press_key("ctrl+shift+d")?;
+    app.wait_for("label:タブを閉じる >> nth=2")?;
+    app.wait_for("2-3 / 9")?;
+    app.press_key("left")?;
+    app.wait_for("4-5 / 9")?;
+    // The tip tells the two apart.
+    app.hover("id:tabs >> label:本 10")?;
+    app.hover("id:tabs >> label:本 2 >> nth=0")?;
+    app.wait_for(&format!("本 2\n{place}\n2-3 / 9"))?;
+    // It is before the other book.
+    app.press_key("ctrl+tab")?;
+    app.wait_for("1 / 4")?;
+    app.press_key("ctrl+shift+tab")?;
+    app.wait_for("4-5 / 9")?;
+    // From the menu of a tab that is behind.
+    app.right_click("id:tabs >> label:本 10")?;
+    app.press("タブを複製")?;
+    app.wait_for("1 / 4")?;
+    app.wait_for("label:タブを閉じる >> nth=3")?;
     Ok(())
+}
+#[test]
+fn a_tab_keeps_how_it_is_read_when_it_is_duplicated() -> Test {
+    let library = library();
+    let mut app = shelf(&library)?;
+    open(&mut app, "label:本 2")?;
+    app.wait_for("1 / 9")?;
+    app.press_key("ctrl+shift+d")?;
+    app.wait_for("label:タブを閉じる >> nth=1")?;
+    app.wait_for("1 / 9")?;
+    app.press_key("c")?;
+    app.wait_for("1-2 / 9")?;
+    // The first has the cover alone still, and so has its copy.
+    app.right_click("id:tabs >> label:本 2 >> nth=0")?;
+    app.press("タブを複製")?;
+    app.wait_for("label:タブを閉じる >> nth=2")?;
+    app.wait_for("1 / 9")?;
+    app.press_key("ctrl+tab")?;
+    app.wait_for("1-2 / 9")
+}
+#[test]
+fn all_tabs_of_a_deleted_book_come_back() -> Test {
+    bin();
+    let library = tempfile::tempdir().unwrap();
+    for (name, pages) in [("二枚甲", 3), ("二枚乙", 5)] {
+        zip(&library.path().join(format!("{name}.zip")), &vec![(70, 100); pages]);
+    }
+    let mut app = shelf_of(library.path(), "label:二枚乙")?;
+    app.answer_dialogs_myself();
+    open(&mut app, "label:二枚乙")?;
+    app.wait_for("1 / 5")?;
+    app.press_key("ctrl+shift+d")?;
+    app.wait_for("label:タブを閉じる >> nth=1")?;
+    app.wait_for("1 / 5")?;
+    app.press_key("end")?;
+    app.wait_for("4-5 / 5")?;
+    app.press_key("delete")?;
+    answer(&mut app, "「二枚乙」を削除しますか？", "ごみ箱へ移す")?;
+    app.wait_for("「二枚乙」をごみ箱へ移しました")?;
+    app.wait_for_gone("label:タブを閉じる", SOON)?;
+    app.press("元に戻す")?;
+    app.wait_for("「二枚乙」を元の場所へ戻しました")?;
+    app.wait_for("label:タブを閉じる >> nth=1")?;
+    app.wait_for("4-5 / 5")?;
+    app.press_key("ctrl+shift+tab")?;
+    app.wait_for("1 / 5")
+}
+#[test]
+fn all_tabs_of_a_book_move_with_it() -> Test {
+    let (dir, mut app) = two_folders(|_| {})?;
+    open(&mut app, "label:3二")?;
+    app.wait_for("1 / 3")?;
+    app.press_key("ctrl+shift+d")?;
+    app.wait_for("label:タブを閉じる >> nth=1")?;
+    app.wait_for("1 / 3")?;
+    app.press_key("left")?;
+    app.wait_for("2-3 / 3")?;
+    app.press("本棚")?;
+    app.press("label:3二 >> nth=0")?;
+    app.press_key("m")?;
+    app.wait_for("「3二」の移動先")?;
+    app.wait(Duration::from_millis(100))?;
+    app.press_key("enter")?;
+    app.wait_for("「3二」を「乙」へ移動しました")?;
+    assert!(dir.path().join("乙/3二.zip").exists());
+    app.press_key("ctrl+tab")?;
+    app.wait_for("1 / 3")?;
+    app.press_key("ctrl+tab")?;
+    app.wait_for("2-3 / 3")?;
+    // Read from where it is now.
+    app.press_key("home")?;
+    app.wait_for("1 / 3")
 }
 #[test]
 fn a_closed_shelf_comes_back_with_its_search() -> Test {
@@ -2218,7 +2367,7 @@ fn the_order_is_that_of_the_shelf_as_it_was() -> Test {
     app.wait_for("label:最後の本です")
 }
 #[test]
-fn a_book_open_in_another_tab_is_shown_there() -> Test {
+fn the_next_book_opens_in_the_same_tab_though_another_has_it() -> Test {
     let (_library, mut app) = series()?;
     open(&mut app, "label:2b")?;
     app.wait_for("1 / 3")?;
@@ -2228,10 +2377,11 @@ fn a_book_open_in_another_tab_is_shown_there() -> Test {
     open(&mut app, "label:1a")?;
     app.wait_for("1 / 2")?;
     app.press_key("n")?;
-    app.wait_for("2-3 / 3")?;
+    app.wait_for("1 / 3")?;
     app.wait_for("label:タブを閉じる >> nth=1")?;
-    app.press_key("ctrl+tab")?;
-    app.wait_for("1 / 2")
+    // The other is where it was.
+    app.press_key("ctrl+shift+tab")?;
+    app.wait_for("2-3 / 3")
 }
 #[test]
 fn a_book_that_does_not_open_can_be_passed() -> Test {

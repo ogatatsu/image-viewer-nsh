@@ -34,6 +34,9 @@ pub struct Tab {
     pub row: Option<Rc<Vec<PathBuf>>>,
     /// The books read in this tab before, and the pages they were left at.
     pub left: Vec<(PathBuf, String)>,
+    /// How its reader had it when it was closed or copied: read from right to
+    /// left, and the cover alone. None for what is remembered of the book.
+    pub look: Option<(bool, bool)>,
 }
 impl Tab {
     /// A book moved: it keeps its place among the others.
@@ -80,6 +83,8 @@ struct Kept {
     loader: Loader,
     thumbs: Thumbs,
     readers: HashMap<u64, Reader>,
+    /// The tabs of books that were shown, the latest last.
+    seen: Vec<u64>,
     next: u64,
     /// The number of the latest scan.
     scan: Arc<AtomicU64>,
@@ -199,7 +204,10 @@ pub struct State {
     pub scanning: Signal<bool>,
     /// The thumbnails known to be there (`true`) or impossible.
     pub covers: Signal<HashMap<PathBuf, bool>>,
+    /// The open books, each in any number of tabs.
     pub tabs: Signal<Vec<Tab>>,
+    /// Counts the readers that came: a tab is there before its reader.
+    mounted: Signal<u64>,
     /// The open book shown, or none: a shelf is.
     pub active: Signal<Option<u64>>,
     pub ends: Signal<Ends>,
@@ -207,7 +215,7 @@ pub struct State {
     pub shelves: Signal<Vec<Shelf>>,
     /// The shelf shown, or the one that was before a book.
     pub shelf: Signal<u64>,
-    /// The tabs closed in this run, the latest last. None of its books is open.
+    /// The tabs closed in this run, the latest last.
     closed: Signal<Vec<Closed>>,
     /// Books are being deleted or moved, or asked about: one thing at a time.
     pub busy: Signal<bool>,
@@ -423,6 +431,7 @@ impl State {
             scanning: signal(false),
             covers: signal_with(HashMap::new(), SignalEquals::Never),
             tabs: signal(vec![]),
+            mounted: signal(0),
             active: signal(None),
             ends: signal(Ends::default()),
             shelves: signal(vec![]),
@@ -452,6 +461,7 @@ impl State {
                 loader: Loader::new(),
                 thumbs: Thumbs::new(covers_in),
                 readers: HashMap::new(),
+                seen: vec![],
                 next: 1,
                 scan: Arc::default(),
                 keeping: Turns::default(),
@@ -562,6 +572,14 @@ impl State {
         effect(move || {
             s.items.get();
             untracked(|| s.fill_covers())
+        });
+        effect(move || {
+            if let Some(id) = s.active.get() {
+                s.kept.with(|k| {
+                    k.seen.retain(|i| *i != id);
+                    k.seen.push(id)
+                })
+            }
         });
         s
     }
@@ -972,6 +990,7 @@ impl State {
             }
             gone.iter().for_each(|path| self.forget_closed(path));
             // What is still there opens again, where it was among the others.
+            let again = self.tabs.get_untracked();
             let mut less = 0;
             for (place, tab) in open {
                 if !failed.iter().any(|(b, _)| same(&b.path, &tab.path)) {
@@ -981,10 +1000,10 @@ impl State {
                 }
                 let shown = active == Some(tab.id);
                 // Unless it was opened again meanwhile.
-                if self.tabs.with_untracked(|t| t.iter().any(|t| same(&t.path, &tab.path))) {
+                if again.iter().any(|t| same(&t.path, &tab.path)) {
+                    less += 1;
                     continue;
                 }
-                self.forget_closed(&tab.path);
                 self.put_back(tab, place - less, shown)
             }
         });
@@ -1057,11 +1076,12 @@ impl State {
             });
             // Shown again if nothing else was chosen since.
             let stayed = self.active.get_untracked() == *is;
+            let again = self.tabs.get_untracked();
             let mut less = 0;
             for (place, tab) in open {
                 let is_back = back.iter().any(|b| same(&b.book.path, &tab.path));
                 // It may have been opened again before this one was.
-                if !is_back || self.tabs.with_untracked(|t| t.iter().any(|t| same(&t.path, &tab.path))) {
+                if !is_back || again.iter().any(|t| same(&t.path, &tab.path)) {
                     less += 1;
                     continue;
                 }
@@ -1508,7 +1528,7 @@ impl State {
             c.drain(..over);
         })
     }
-    /// A book that is open again, or gone, does not come back.
+    /// A book that is gone does not come back.
     fn forget_closed(self, path: &Path) {
         self.closed.update(|c| {
             c.retain(|c| !matches!(c, Closed::Book { tab, .. } if same(&tab.path, path)))
@@ -1548,32 +1568,65 @@ impl State {
     /// The tab, to open again at the page it shows. One not read yet keeps
     /// where it was to start.
     fn at_page(self, tab: Tab) -> Tab {
-        let at = self.reader_of(tab.id).and_then(|r| r.page_name()).or_else(|| tab.at.clone());
-        Tab { from_end: tab.from_end && at.is_none(), at, ..tab }
+        let reader = self.reader_of(tab.id);
+        let at = reader.and_then(|r| r.page_name()).or_else(|| tab.at.clone());
+        let look = reader.map(|r| r.look()).or(tab.look);
+        Tab { from_end: tab.from_end && at.is_none(), at, look, ..tab }
+    }
+    /// Opens the book of a tab in another right after it, at the same page,
+    /// and shows that.
+    pub fn duplicate(self, id: u64) {
+        let tabs = self.tabs.get_untracked();
+        let Some(place) = tabs.iter().position(|t| t.id == id) else { return };
+        let tab = self.at_page(tabs[place].clone());
+        batch(|| self.put_back(tab, place + 1, true))
+    }
+    /// The tab of the book that was shown last, or the first of them if none
+    /// was yet.
+    fn tab_of(self, path: &Path) -> Option<Tab> {
+        let mut found: Vec<Tab> = self
+            .tabs
+            .with_untracked(|t| t.iter().filter(|t| same(&t.path, path)).cloned().collect());
+        let last = self.kept.with(|k| {
+            k.seen.iter().rev().find_map(|id| found.iter().position(|t| t.id == *id))
+        });
+        (!found.is_empty()).then(|| found.swap_remove(last.unwrap_or(0)))
+    }
+    /// Where a tab is in its book, if another has the same book: nothing else
+    /// tells them apart (reading subscribes).
+    pub fn page_apart(self, id: u64, path: &Path) -> SharedString {
+        if self.tabs.with(|t| t.iter().filter(|t| same(&t.path, path)).count()) < 2 {
+            return "".into();
+        }
+        self.mounted.get();
+        self.reader_of(id).map(|r| r.pages()).unwrap_or_default()
     }
 
     /// Whether a tab has the book.
     pub fn is_open(self, path: &Path) -> bool {
         self.tabs.with(|t| t.iter().any(|t| same(&t.path, path)))
     }
-    /// Opens a book of a shelf that shows `row`, or shows its tab.
+    /// Opens a book of a shelf that shows `row`, or shows its tab. `behind`
+    /// it always opens in a tab more.
     pub fn open(self, path: &Path, row: Rc<Vec<PathBuf>>, behind: bool) {
         self.open_at(path, None, Some(row), behind)
     }
-    /// Opens a book at the page of that name, or shows its tab.
+    /// Opens a book at the page of that name, or shows its tab there; `behind`
+    /// as in [`Self::open`].
     fn open_at(self, path: &Path, at: Option<String>, row: Option<Rc<Vec<PathBuf>>>, behind: bool) {
-        if row.is_some() {
-            self.tabs.update(|t| {
-                t.iter_mut().filter(|t| same(&t.path, path)).for_each(|t| t.row = row.clone())
-            })
-        }
-        let open = self.tabs.with_untracked(|t| t.iter().find(|t| same(&t.path, path)).cloned());
+        let open = if behind { None } else { self.tab_of(path) };
         let id = match open {
-            Some(tab) => {
+            Some(mut tab) => {
+                if row.is_some() {
+                    tab.row = row.clone();
+                    self.tabs.update(|t| {
+                        t.iter_mut().filter(|t| t.id == tab.id).for_each(|t| t.row = row.clone())
+                    })
+                }
                 match (at, self.reader_of(tab.id)) {
                     (Some(at), Some(reader)) => {
                         if !reader.go_to_name(&at) {
-                            return self.renew(Tab { at: Some(at), ..tab }, behind);
+                            return self.renew(Tab { at: Some(at), ..self.at_page(tab) }, false);
                         }
                     }
                     // Opened just now, together with this one.
@@ -1587,10 +1640,9 @@ impl State {
             None => {
                 let id = self.next_id();
                 let name = library::name(path);
-                let tab =
-                    Tab { id, path: path.into(), name, at, from_end: false, row, left: vec![] };
+                let (from_end, left, look) = (false, vec![], None);
+                let tab = Tab { id, path: path.into(), name, at, from_end, row, left, look };
                 self.tabs.update(|t| t.push(tab));
-                self.forget_closed(path);
                 id
             }
         };
@@ -1598,37 +1650,29 @@ impl State {
             self.active.set(Some(id))
         }
     }
-    /// Goes on from the book of a tab to another: in the same tab, or in the
-    /// one that has it open. A book read in this tab before shows the page it
-    /// was left at, but for `from_end`.
+    /// Goes on from the book of a tab to another in the same tab, whatever the
+    /// others have. A book read in this tab before shows the page it was left
+    /// at, but for `from_end`.
     pub fn pass_on(self, id: u64, path: &Path, from_end: bool) {
-        let tabs = self.tabs.get_untracked();
         // The bar the keyboard was in goes with the book.
         self.at_bars.set(None);
-        if let Some(open) = tabs.iter().find(|t| same(&t.path, path)) {
-            if let Some(reader) = self.reader_of(open.id) {
-                reader.hush()
-            }
-            self.active.set(Some(open.id));
-            return;
-        }
-        let Some(tab) = tabs.into_iter().find(|t| t.id == id) else { return };
+        let tab = self.tabs.with_untracked(|t| t.iter().find(|t| t.id == id).cloned());
+        let Some(tab) = tab else { return };
         let mut left = tab.left.clone();
         if let Some(page) = self.reader_of(id).and_then(|r| r.page_name()) {
             left.retain(|(p, _)| !same(p, &tab.path));
             left.push((tab.path.clone(), page))
         }
         let at = left.iter().find(|(p, _)| !from_end && same(p, path)).map(|(_, page)| page.clone());
-        batch(|| {
-            self.forget_closed(path);
-            self.renew(Tab { path: path.into(), name: library::name(path), at, from_end, left, ..tab }, false)
-        })
+        let (path, name) = (path.into(), library::name(path));
+        self.renew(Tab { path, name, at, from_end, left, look: None, ..tab }, false)
     }
     /// Reads the book of a tab again as it is given now: for a picture that
     /// came into its folder, or from another place.
     fn renew(self, tab: Tab, behind: bool) {
         let (id, old) = (self.next_id(), tab.id);
         let show = !behind || self.active.get_untracked() == Some(old);
+        self.kept.with(|k| k.seen.iter_mut().filter(|i| **i == old).for_each(|i| *i = id));
         batch(|| {
             self.tabs.update(|t| {
                 if let Some(t) = t.iter_mut().find(|t| t.id == old) {
@@ -1697,7 +1741,8 @@ impl State {
                 let next = tabs.get(i + 1).or_else(|| tabs.get(i.checked_sub(1)?));
                 self.active.set(next.map(|t| t.id))
             }
-            self.tabs.update(|t| t.retain(|t| t.id != id))
+            self.tabs.update(|t| t.retain(|t| t.id != id));
+            self.kept.with(|k| k.seen.retain(|i| *i != id))
         })
     }
     /// Shows the tab `by` places after this one: the shelves, then the books.
@@ -1718,6 +1763,7 @@ impl State {
 
     pub fn add_reader(self, id: u64, reader: Reader) {
         self.kept.with(|k| k.readers.insert(id, reader));
+        self.mounted.update(|n| *n += 1);
         cleanup(move || {
             self.kept.try_with(|k| k.readers.remove(&id));
         })
