@@ -6,6 +6,7 @@ pub mod history;
 pub mod library;
 pub mod loader;
 pub mod moving;
+pub mod naming;
 pub mod natural;
 pub mod picture;
 pub mod spread;

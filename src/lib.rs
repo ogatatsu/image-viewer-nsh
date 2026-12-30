@@ -87,7 +87,10 @@ pub fn App() -> impl IntoElement {
             if !asked.get_untracked() {
                 asked.set(true);
                 spawn(async move {
-                    let goes = if moving.get_untracked() {
+                    let goes = if s.is_renaming() {
+                        // Done in a moment, and nothing to call off.
+                        s.move_to_close().await
+                    } else if moving.get_untracked() {
                         stops(s).await
                     } else {
                         s.delete_to_close().await
@@ -314,6 +317,12 @@ fn content(s: State) -> impl IntoElement {
                 files::picker(s, pick)
             })
         }))
+        .child(dynamic(move || {
+            s.naming.get().map(|naming| {
+                back_after(s);
+                files::namer(s, naming)
+            })
+        }))
 }
 
 /// The covers get back the focus a dialog had.
@@ -448,6 +457,7 @@ fn strip(s: State) -> View {
             Command::new(Action::DuplicateTab.name(), move || s.duplicate(t.id))
                 .keys(move || s.key_name(Action::DuplicateTab)),
             Command::new("エクスプローラーで表示", move || s.reveal(there.clone())).apart(),
+            reader::rename_command(s, path.clone()),
             reader::move_command(s, path),
         ]);
         ui::with_menu(tab, commands)
@@ -643,6 +653,7 @@ fn bind_keys(s: State, window: WindowRef) {
                 let over = KeyOptions { over_focused: OverFocused::Always, ..Default::default() };
                 bind(Action::ShelfDelete, over, Rc::new(move || h.delete_chosen()));
                 bind(Action::ShelfMove, over, Rc::new(move || h.move_chosen()));
+                bind(Action::ShelfRename, over, Rc::new(move || h.rename_chosen()));
                 let anywhere = KeyOptions { when: When::Always, ..over };
                 on_key_with("escape", anywhere, move |_| h.choose(false));
             } else if s.full() {
@@ -670,6 +681,7 @@ fn bind_keys(s: State, window: WindowRef) {
         bind(Action::CoverAlone, once, |r| r.flip_cover());
         bind(Action::BookFavorite, once, |r| r.flip_favorite());
         bind(Action::BookDelete, once, |r| r.delete());
+        bind(Action::BookRename, once, |r| r.rename());
         bind(Action::DuplicateTab, once, |r| r.duplicate());
         for key in s.keys.with(|k| keys::of(k, Action::FullScreen)) {
             let full = window.clone();

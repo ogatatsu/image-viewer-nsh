@@ -1830,12 +1830,12 @@ fn a_book_moves_with_its_tab_and_its_star_and_comes_back() -> Test {
     app.press("本棚")?;
     app.wait_for("label:お気に入りから外す")?;
     // Both are in the list, the latest first.
-    app.press("label:移動と削除の履歴…")?;
+    app.press("label:ファイル操作の履歴…")?;
     app.wait_for("元の場所へ戻しました")?;
     app.wait_for("移動しました")?;
     app.answer_dialogs_myself();
     app.press("履歴を消す…")?;
-    answer(&mut app, "移動と削除の履歴をすべて消しますか？", "履歴を消す")?;
+    answer(&mut app, "ファイル操作の履歴をすべて消しますか？", "履歴を消す")?;
     app.wait_for("履歴はまだありません")
 }
 #[test]
@@ -1940,7 +1940,7 @@ fn chosen_books_move_and_those_that_cannot_stay_chosen() -> Test {
     assert!(there("乙/2一.zip") && there("乙/3二.zip") && !there("甲/2一.zip"));
     assert!(there("甲/4三.zip") && there("甲/混ざり/メモ.txt") && !there("乙/混ざり"));
     // Why is in the list too.
-    app.press("label:移動と削除の履歴…")?;
+    app.press("label:ファイル操作の履歴…")?;
     app.wait_for("移動できませんでした")?;
     app.wait_for("移動先に同じ名前のファイルかフォルダがあります。")
 }
@@ -1956,6 +1956,122 @@ fn moving_without_another_folder_says_what_to_do() -> Test {
     app.wait(Duration::from_millis(200))?;
     assert!(library.path().join("本 1.zip").exists());
     Ok(())
+}
+/// Writes another name in the dialog that asks for one, and gives it.
+fn call(app: &mut Headless, name: &str) -> Test {
+    app.wait_for("id:name")?;
+    app.clear("id:name")?;
+    app.type_text("id:name", name)?;
+    app.press("id:dialog >> text:名前を変更")
+}
+#[test]
+fn a_book_gets_another_name_with_its_tab_and_its_star_and_the_old_one_back() -> Test {
+    let (dir, mut app) = two_folders(|_| {})?;
+    let (old, new) = (dir.path().join("甲/3二.zip"), dir.path().join("甲/9新しい.zip"));
+    open(&mut app, "label:3二")?;
+    app.wait_for("1 / 3")?;
+    app.press_key("left")?;
+    app.wait_for("2-3 / 3")?;
+    app.press_key("b")?;
+    app.press("本棚")?;
+    app.press("label:3二 >> nth=0")?;
+    app.press_key("f2")?;
+    app.wait_for("「3二」の名前を変更")?;
+    // The end stays, and the same name is none.
+    app.wait_for("id:dialog >> text:.zip")?;
+    assert!(!app.screen().enabled("id:dialog >> text:名前を変更")?);
+    call(&mut app, "9新しい")?;
+    app.wait_for("「3二」の名前を「9新しい」に変更しました")?;
+    assert!(new.exists() && !old.exists());
+    app.wait_for("label:お気に入りから外す")?;
+    app.wait_for("id:tabs >> label:9新しい")?;
+    // The keys act on it still, though it is the last one now.
+    app.wait(Duration::from_millis(200))?;
+    app.press_key("enter")?;
+    app.wait_for("2-3 / 3")?;
+    app.press("元に戻す")?;
+    app.wait_for("「9新しい」の名前を「3二」に戻しました")?;
+    assert!(old.exists() && !new.exists());
+    app.wait_for("id:tabs >> label:3二")?;
+    app.wait_for("2-3 / 3")?;
+    app.press("本棚")?;
+    app.press("label:ファイル操作の履歴…")?;
+    app.wait_for("名前を「9新しい」に変更しました")?;
+    app.wait_for("名前を「3二」に戻しました")
+}
+#[test]
+fn a_name_that_cannot_be_is_told_of_where_it_is_written() -> Test {
+    let (dir, mut app) = two_folders(|_| {})?;
+    app.press("label:3二")?;
+    app.press_key("f2")?;
+    app.wait_for("id:name")?;
+    app.clear("id:name")?;
+    assert!(!app.screen().enabled("id:dialog >> text:名前を変更")?);
+    app.type_text("id:name", "a?")?;
+    app.wait_for(r#"次の文字は使えません: \ / : * ? " < > |"#)?;
+    assert!(!app.screen().enabled("id:dialog >> text:名前を変更")?);
+    // Another has it: the name stays to be changed.
+    call(&mut app, "2一")?;
+    app.wait_for("同じ場所に、同じ名前のファイルかフォルダがあります。")?;
+    app.type_text("id:name", "の次")?;
+    app.wait_for_gone("同じ場所に、同じ名前のファイルかフォルダがあります。", SOON)?;
+    app.submit("id:name")?;
+    app.wait_for("「3二」の名前を「2一の次」に変更しました")?;
+    assert!(dir.path().join("甲/2一の次.zip").exists());
+    // Put away, it changes nothing.
+    app.press("label:4三")?;
+    app.press_key("f2")?;
+    app.wait_for("id:name")?;
+    app.type_text("id:name", "x")?;
+    app.press("キャンセル")?;
+    app.wait_for_gone("id:name", SOON)?;
+    assert!(dir.path().join("甲/4三.zip").exists());
+    Ok(())
+}
+#[test]
+fn only_one_book_at_a_time_gets_a_name() -> Test {
+    let (_dir, mut app) = two_folders(|_| {})?;
+    app.press_key("ctrl+a")?;
+    app.wait_for("3冊を選択中")?;
+    app.press_key("f2")?;
+    app.wait(Duration::from_millis(300))?;
+    assert!(!app.screen().matches("id:name")?);
+    app.right_click("label:3二")?;
+    app.wait_for("名前を変更…")?;
+    assert!(!app.screen().enabled("名前を変更…")?);
+    app.press_key("escape")?;
+    // One chosen is the one, and stays chosen.
+    app.press("label:2一")?;
+    app.press("label:4三")?;
+    app.wait_for("1冊を選択中")?;
+    app.press_key("f2")?;
+    call(&mut app, "1冊目")?;
+    app.wait_for("「3二」の名前を「1冊目」に変更しました")?;
+    app.wait_for("1冊を選択中")
+}
+#[test]
+fn a_book_of_no_registered_folder_is_renamed_as_it_is_read() -> Test {
+    let (library, other) = (library(), tempfile::tempdir().unwrap());
+    let folder = other.path().join("Vol.1");
+    std::fs::create_dir(&folder).unwrap();
+    for n in 1..=3 {
+        std::fs::write(folder.join(format!("{n}.jpg")), jpeg(70, 100)).unwrap();
+    }
+    let mut app = shelf(&library)?;
+    app.on_open_dialog(vec![folder.join("2.jpg")])?;
+    app.press_key("ctrl+o")?;
+    app.wait_for("2-3 / 3")?;
+    app.right_click("id:tabs >> label:Vol.1")?;
+    app.press("名前を変更…")?;
+    app.wait_for("フォルダ名")?;
+    call(&mut app, "Vol.2")?;
+    app.wait_for("「Vol.1」の名前を「Vol.2」に変更しました")?;
+    app.wait_for("id:tabs >> label:Vol.2")?;
+    app.wait_for("2-3 / 3")?;
+    assert!(other.path().join("Vol.2/1.jpg").exists() && !folder.exists());
+    // The key works on the pages too.
+    app.press_key("f2")?;
+    app.wait_for("「Vol.2」の名前を変更")
 }
 #[test]
 fn the_notice_of_a_move_goes_by_itself() -> Test {
@@ -1980,7 +2096,7 @@ fn a_deleted_book_is_in_the_history() -> Test {
     app.press_key("delete")?;
     answer(&mut app, "「消す本」を削除しますか？", "ごみ箱へ移す")?;
     app.wait_for_gone("label:消す本", SOON)?;
-    app.press("label:移動と削除の履歴…")?;
+    app.press("label:ファイル操作の履歴…")?;
     app.wait_for("ごみ箱へ移しました")?;
     app.wait_for("消す本")
 }
@@ -2012,7 +2128,7 @@ fn a_deleted_book_comes_back_with_its_tab_and_its_star() -> Test {
     app.press("本棚")?;
     app.press("お気に入り")?;
     app.wait_for("label:戻す乙")?;
-    app.press("label:移動と削除の履歴…")?;
+    app.press("label:ファイル操作の履歴…")?;
     app.wait_for("ごみ箱から元の場所へ戻しました")
 }
 #[test]

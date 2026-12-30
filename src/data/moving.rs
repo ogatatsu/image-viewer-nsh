@@ -1,7 +1,9 @@
-//! Taking books to another folder. Nothing there is ever written over, and
+//! Taking books to another folder, or giving them another name. Nothing there is ever written over, and
 //! to another drive a book goes as a copy: what it was made from is only
 //! deleted once the copy is whole and in its place.
 use super::trash::{self, Plan};
+use super::{archive, naming};
+use std::ffi::OsStr;
 use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
@@ -42,6 +44,8 @@ pub enum Failure {
     Mingled,
     /// Some of its files went, and could not be brought back.
     Torn,
+    /// To be renamed, but a later part of a split RAR.
+    Later,
     /// Called off.
     Stopped,
     Other,
@@ -62,8 +66,23 @@ impl Failure {
             Self::Stuck => "元のファイルの名前を戻せなかったため、移動先のコピーを残しました。元の場所にある、名前が「.viewer-part」で終わるファイルは、移動先の本を確かめるまで消さないでください。",
             Self::Mingled => "移動先に、この本のパートと見分けのつかない分割 RAR のファイルがあります。",
             Self::Torn => "一部のファイルだけが移動先へ移り、元に戻せませんでした。本のファイルが元の場所と移動先に分かれています。エクスプローラーでどちらかにまとめてください。",
+            Self::Later => "分割 RAR の途中のパートです。最初のパートを選んでください。",
             Self::Stopped => "移動を中止しました。",
             Self::Other => "ほかのアプリで開いているか、移動する権限がない可能性があります。",
+        }
+    }
+    /// The same of a book that kept its name.
+    pub fn why_named(self) -> &'static str {
+        match self {
+            Self::Taken => "同じ場所に、同じ名前のファイルかフォルダがあります。",
+            Self::Mixed => "中にほかの本やフォルダも入っている画像フォルダです。",
+            Self::Registered => "登録したフォルダそのものの名前は変更できません。",
+            Self::Changed => "確認している間にファイルの中身が変わりました。もう一度お試しください。",
+            Self::Replaced => "名前を変更したあとに、ファイルが別のものに置き換わったか、中身が変わりました。",
+            Self::Mingled => "その名前にすると、同じ場所にある別の分割 RAR のファイルと見分けがつかなくなります。",
+            Self::Torn => "一部のファイルだけ名前が変わり、元に戻せませんでした。エクスプローラーで、本のファイルの名前をそろえてください。",
+            Self::Other => "ほかのアプリで開いているか、名前を変更する権限がない可能性があります。",
+            other => other.why(),
         }
     }
 }
@@ -184,19 +203,7 @@ pub fn prepare_known(
     if !to.is_dir() {
         return Err(Failure::Away);
     }
-    match trash::is_there(book) {
-        Ok(true) => {}
-        Ok(false) => return Err(Failure::Gone),
-        Err(trash::Failure::Away) => return Err(Failure::Away),
-        Err(_) => return Err(Failure::Other),
-    }
-    if registered.iter().any(|r| trash::lower(r) == trash::lower(book)) {
-        return Err(Failure::Registered);
-    }
-    let plan = trash::plan(book, registered);
-    if plan.files.is_empty() || plan.unsure {
-        return Err(Failure::Other);
-    }
+    let plan = look(book, registered)?;
     if plan.keeps_folder {
         return Err(Failure::Mixed);
     }
@@ -227,6 +234,69 @@ pub fn prepare_known(
     }
     Ok(ready)
 }
+/// The files of a book that may go, or why it may not.
+fn look(book: &Path, registered: &[PathBuf]) -> Done<Plan> {
+    match trash::is_there(book) {
+        Ok(true) => {}
+        Ok(false) => return Err(Failure::Gone),
+        Err(trash::Failure::Away) => return Err(Failure::Away),
+        Err(_) => return Err(Failure::Other),
+    }
+    if registered.iter().any(|r| trash::lower(r) == trash::lower(book)) {
+        return Err(Failure::Registered);
+    }
+    let plan = trash::plan(book, registered);
+    if plan.files.is_empty() || plan.unsure { Err(Failure::Other) } else { Ok(plan) }
+}
+/// Looks whether `book` can be called `name` where it is. The parts of a split
+/// RAR keep the ends of their names. `was` as in [`prepare_known`]. Blocks.
+pub fn prepare_name(book: &Path, name: &OsStr, registered: &[PathBuf], was: Option<&Plan>) -> Done<Ready> {
+    let folder = book.parent().ok_or(Failure::Other)?;
+    let plan = look(book, registered)?;
+    if was.is_some_and(|was| *was != plan) {
+        return Err(Failure::Replaced);
+    }
+    let named = |to: PathBuf, from: &Path| Piece::new(from.to_owned(), to);
+    let pieces = if plan.is_folder {
+        // What else is known by its place would lose it. Other files go along.
+        let entries = std::fs::read_dir(book).map_err(|_| Failure::Other)?;
+        for entry in entries {
+            let entry = entry.map_err(|_| Failure::Other)?;
+            let is_folder = entry.file_type().map_err(|_| Failure::Other)?.is_dir();
+            if is_folder || archive::is_archive(&entry.path()) {
+                return Err(Failure::Mixed);
+            }
+        }
+        vec![named(folder.join(name), book)]
+    } else {
+        if trash::is_later(book).map_err(|_| Failure::Other)? {
+            return Err(Failure::Later);
+        }
+        let whole = name.to_string_lossy();
+        let title = naming::split(&whole, false).0;
+        let of = |file: &PathBuf| {
+            if file == book {
+                return named(folder.join(name), file);
+            }
+            let own = file.file_name().unwrap_or_default().to_string_lossy();
+            named(folder.join(format!("{title}{}", naming::split(&own, false).1)), file)
+        };
+        plan.files.iter().map(of).collect()
+    };
+    // Capitals made small, or the other way: what has the name is the book.
+    let same = |p: &Piece| trash::lower(&p.from) == trash::lower(&p.to);
+    if pieces.iter().any(|p| !same(p) && p.to.symlink_metadata().is_ok()) {
+        return Err(Failure::Taken);
+    }
+    if !plan.is_folder && !pieces.iter().any(same) {
+        match trash::parts_as(book, name, folder) {
+            Ok(others) if others.is_empty() => {}
+            Ok(_) => return Err(Failure::Mingled),
+            Err(trash::Held) => return Err(Failure::Other),
+        }
+    }
+    Ok(Ready { book: book.into(), plan, registered: registered.into(), pieces, copied: false })
+}
 
 impl Ready {
     /// Where its files, or its folder, go.
@@ -239,7 +309,9 @@ impl Ready {
         if !self.copied {
             match insist(|| self.rename()) {
                 // The drives only looked the same.
-                Err(Error::OtherDrive) => self.copy(job)?,
+                Err(Error::OtherDrive) if self.pieces[0].to.parent() != self.book.parent() => {
+                    self.copy(job)?
+                }
                 other => other?,
             }
         }
@@ -923,6 +995,52 @@ mod tests {
         assert_eq!(back().err(), Some(Failure::Replaced));
         std::fs::remove_file(p.to.join("x.part3.rar")).unwrap();
         assert!(back().is_ok());
+    }
+    fn call(book: &Path, name: &str) -> Done<PathBuf> {
+        prepare_name(book, OsStr::new(name), &[], None)?.finish(&Job::default())
+    }
+    #[test]
+    fn a_book_gets_another_name_but_not_that_of_another() {
+        let p = places();
+        std::fs::create_dir(p.from.join("絵")).unwrap();
+        for f in ["本.zip", "別.zip", "絵/1.jpg", "絵/メモ.txt"] {
+            std::fs::write(p.from.join(f), f).unwrap();
+        }
+        assert_eq!(call(&p.from.join("本.zip"), "別.ZIP"), Err(Failure::Taken));
+        assert_eq!(call(&p.from.join("ない.zip"), "b.zip"), Err(Failure::Gone));
+        assert_eq!(call(&p.from.join("本.zip"), "abc.zip"), Ok(p.from.join("abc.zip")));
+        // Only its capitals.
+        assert_eq!(call(&p.from.join("abc.zip"), "ABC.zip"), Ok(p.from.join("ABC.zip")));
+        assert!(listed(&p.from).contains(&"ABC.zip".to_owned()));
+        assert_eq!(std::fs::read(p.from.join("別.zip")).unwrap(), "別.zip".as_bytes());
+        // A folder goes with what else is in it, but not with other books.
+        assert_eq!(call(&p.from.join("絵"), "画"), Ok(p.from.join("画")));
+        assert!(p.from.join("画/メモ.txt").exists() && !p.from.join("絵").exists());
+        std::fs::write(p.from.join("画/中.zip"), "zip").unwrap();
+        assert_eq!(call(&p.from.join("画"), "絵"), Err(Failure::Mixed));
+        let own = [p.from.join("画")];
+        assert_eq!(prepare_name(&own[0], OsStr::new("絵"), &own, None).err(), Some(Failure::Registered));
+    }
+    #[test]
+    fn the_parts_of_a_split_book_are_named_together() {
+        use trash::tests::rar;
+        let p = places();
+        for (name, part) in [("x.part1.rar", 0), ("x.part2.rar", 1), ("y.rar", 0), ("y.r00", 1), ("z.part3.rar", 2)] {
+            std::fs::write(p.from.join(name), rar(Some(part))).unwrap();
+        }
+        let first = p.from.join("x.part1.rar");
+        assert_eq!(call(&first, "z.part1.rar"), Err(Failure::Mingled));
+        assert_eq!(call(&p.from.join("x.part2.rar"), "a.part2.rar"), Err(Failure::Later));
+        assert_eq!(call(&p.from.join("y.r00"), "a.r00"), Err(Failure::Later));
+        assert_eq!(call(&first, "本.part1.rar"), Ok(p.from.join("本.part1.rar")));
+        assert_eq!(call(&p.from.join("y.rar"), "Y.rar"), Ok(p.from.join("Y.rar")));
+        // One of them in use: all keep their names.
+        let locked = std::fs::OpenOptions::new().read(true).share_mode(1).open(p.from.join("Y.r00")).unwrap();
+        assert_eq!(call(&p.from.join("Y.rar"), "b.rar"), Err(Failure::Other));
+        drop(locked);
+        let mut names = listed(&p.from);
+        names.sort();
+        assert_eq!(names, ["Y.r00", "Y.rar", "z.part3.rar", "本.part1.rar", "本.part2.rar"]);
     }
     #[test]
     fn paths_of_any_length_go() {

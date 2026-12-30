@@ -4,6 +4,7 @@ use crate::data::library::{self, Item};
 use crate::data::natural;
 use crate::data::store::Sort;
 use crate::state::{Place, State};
+use nsh_core::element::Stored;
 use nsh_core::prelude::*;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -20,6 +21,9 @@ pub struct Shelf {
     pub search: ElementRef,
     /// The book the keys act on.
     pub focused: Signal<Option<Item>>,
+    /// Which one that is, and where it was: it stays the same one as others
+    /// come before it, the order changes or it gets another name.
+    pub held: Stored<Option<(usize, PathBuf)>>,
     /// Counts the times the covers are to take the keyboard focus, scrolled
     /// to the book in focus.
     pub to_covers: Signal<u64>,
@@ -56,6 +60,7 @@ impl Shelf {
             sort: signal(sort),
             search: element_ref(),
             focused: signal(None),
+            held: stored(None),
             to_covers: signal(0),
             back: signal(0),
             roomy: signal(false),
@@ -217,8 +222,22 @@ impl Shelf {
     pub fn move_chosen(self) {
         self.state.pick(untracked(|| self.chosen_shown()), Some(self.id))
     }
-    /// A chosen book is still chosen in its new place.
+    /// Asks for another name for the chosen book. Several cannot have one.
+    pub fn rename_chosen(self) {
+        if let [one] = &untracked(|| self.chosen_shown())[..] {
+            self.state.rename(one.clone())
+        }
+    }
+    /// A chosen book is still chosen in its new place, and so is the one the
+    /// keys act on.
     pub fn follow(self, old: &Path, new: &Path) {
+        self.held.with(|h| {
+            if let Some((_, path)) = h
+                && path == old
+            {
+                *path = new.into()
+            }
+        });
         if self.chosen.with_untracked(|c| c.contains(old)) {
             self.chosen.update(|c| {
                 c.remove(old);

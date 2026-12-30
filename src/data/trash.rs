@@ -2,6 +2,7 @@
 use super::archive::{self, volume};
 use super::moving::{self, Error};
 use std::collections::HashMap;
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::time::{Duration, SystemTime};
@@ -187,6 +188,10 @@ fn place(file: &Path) -> Result<Option<unrar::VolumeInfo>, Held> {
     }
     Err(Held)
 }
+/// Whether a file is a later part of a split RAR, which is no book by itself.
+pub(super) fn is_later(file: &Path) -> Result<bool, Held> {
+    Ok(place(file)? == Some(unrar::VolumeInfo::Subsequent))
+}
 /// The files of an archive: a split RAR has more than the one it shows as.
 pub(super) fn volumes(book: &Path) -> Result<Vec<PathBuf>, Held> {
     let mut files = vec![book.to_owned()];
@@ -196,9 +201,16 @@ pub(super) fn volumes(book: &Path) -> Result<Vec<PathBuf>, Held> {
 /// The files in `folder` that are, or would be there, later parts of the
 /// split RAR `book`.
 pub(super) fn parts_in(book: &Path, folder: &Path) -> Result<Vec<PathBuf>, Held> {
+    match book.file_name() {
+        Some(name) => parts_as(book, name, folder),
+        None => Ok(vec![]),
+    }
+}
+/// The same, were its name `called`.
+pub(super) fn parts_as(book: &Path, called: &OsStr, folder: &Path) -> Result<Vec<PathBuf>, Held> {
     let mut files = vec![];
     let name = |p: &Path| p.file_name().map(|n| n.to_string_lossy().to_lowercase());
-    let Some(first) = name(book) else { return Ok(files) };
+    let first = called.to_string_lossy().to_lowercase();
     let Some(stem) = first.strip_suffix(".rar") else { return Ok(files) };
     if place(book)?.is_none_or(|v| v == unrar::VolumeInfo::None) {
         return Ok(files);

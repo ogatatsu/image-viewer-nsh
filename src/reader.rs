@@ -220,6 +220,9 @@ impl Reader {
         let path = self.shelved.get_untracked().unwrap_or(path);
         self.state.delete(vec![Item { path, name, modified: 0, size: 0, cover: 0 }], None)
     }
+    pub fn rename(self) {
+        self.state.rename_at(&self.tab.with(|t| t.path.clone()))
+    }
     pub fn flip_favorite(self) {
         if let Some(path) = self.shelved.get_untracked() {
             self.state.flip_favorite(&path)
@@ -667,11 +670,16 @@ fn commands(r: Reader) -> Vec<Command> {
             .keys(move || s.key_name(Action::BookFavorite))
             .apart()
             .shown(on_shelf),
-        move_command(s, path()).apart(),
+        rename_command(s, path()).keys(move || s.key_name(Action::BookRename)).apart(),
+        move_command(s, path()),
         Command::new("削除…", move || r.delete())
             .keys(move || s.key_name(Action::BookDelete))
             .enabled(move || !s.busy.get()),
     ]
+}
+/// Gives an open book another name.
+pub fn rename_command(s: State, path: std::path::PathBuf) -> Command {
+    Command::new("名前を変更…", move || s.rename_at(&path)).enabled(move || !s.busy.get())
 }
 /// Takes an open book to another folder, if it is one of the shelf.
 pub fn move_command(s: State, path: std::path::PathBuf) -> Command {

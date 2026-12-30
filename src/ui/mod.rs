@@ -156,6 +156,7 @@ pub enum Glyph {
     Move,
     Open,
     Panel,
+    Pencil,
     Plus,
     Refresh,
     Search,
@@ -185,6 +186,7 @@ pub fn icon_of(g: Glyph, size: f32, tint: impl Fn() -> AdaptiveColor + 'static) 
         Glyph::Move => "M2 9V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H20a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H4a2 2 0 0 1-2-1M2 13h10M9 16l3-3-3-3",
         Glyph::Keyboard => "M4 4h16a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2M6 8h.01M10 8h.01M14 8h.01M18 8h.01M8 12h.01M12 12h.01M16 12h.01M7 16h10",
         Glyph::Open => "m6 14 1.5-2.9A2 2 0 0 1 9.24 10H20a2 2 0 0 1 1.94 2.5l-1.54 6a2 2 0 0 1-1.95 1.5H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H18a2 2 0 0 1 2 2v2",
+        Glyph::Pencil => "M21.17 6.81a1 1 0 0 0-3.99-3.99L3.84 16.17a2 2 0 0 0-.5.83l-1.32 4.35a.5.5 0 0 0 .62.62l4.35-1.32a2 2 0 0 0 .83-.5zM15 5l4 4",
         Glyph::Plus => "M5 12h14M12 5v14",
         Glyph::Panel => "M5 3h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2M15 3v18",
         Glyph::Refresh => "M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8M21 3v5h-5M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16M8 16H3v5",
@@ -725,6 +727,86 @@ pub fn search(
         }))
 }
 
+/// A field for a file's name under its label, all of it chosen at first, with
+/// the end of the name that stays after it. `edited` hears of each change,
+/// `submit` of Enter.
+pub fn name_field(
+    label: &'static str,
+    suffix: String,
+    value: Signal<String>,
+    held: impl Fn() -> bool + 'static,
+    wrong: impl Fn() -> bool + 'static,
+    edited: impl Fn() + 'static,
+    submit: impl Fn() + 'static,
+) -> impl IntoElement {
+    let field = element_ref();
+    // On Windows a field that has the focus as it comes does not choose its
+    // text by itself.
+    let all = value.with_untracked(|v| v.encode_utf16().count()) as u32;
+    drop(set_timeout(std::time::Duration::from_millis(30), move || {
+        field.focus();
+        field.set_selection(0, all)
+    }));
+    let edge = move |other: AdaptiveColor| if wrong() { theme().destructive } else { other };
+    let edge = Rc::new(edge);
+    let focused = edge.clone();
+    // The end is no part of the label a screen reader has for the field.
+    let spoken = if suffix.is_empty() { label.to_owned() } else { format!("{label}（{suffix} は変わりません）") };
+    view().gap_1().child(caption(label).accessibility_elements_hidden(true)).child(
+        view()
+            .flex_row()
+            .items_center()
+            .gap_2()
+            .child(
+                nsh_core::element::input()
+                    .element_ref(&field)
+                    .label(spoken)
+                    .test_id("name")
+                    .auto_focus(true)
+                    // A name that cannot be is written on.
+                    .submit_behavior(nsh_core::SubmitBehavior::Submit)
+                    .value(move || value.get())
+                    .readonly(held)
+                    .on_change(move |v: &str| {
+                        if value.with_untracked(|was| was != v) {
+                            edited();
+                            value.set(v.to_owned())
+                        }
+                    })
+                    .on_submit(move |_: &str| submit())
+                    .auto_correct(false)
+                    .flex_1()
+                    .min_w_0()
+                    .h(px(CONTROL))
+                    .px_2()
+                    .text_size(px(TEXT))
+                    .text_color(|| theme().foreground)
+                    .bg(|| theme().background)
+                    .rounded(px(RADIUS))
+                    .border_1()
+                    .border_color(move || edge(theme().input))
+                    .transition_colors()
+                    .duration(motion(FAST))
+                    .focus(move |s| s.border_color(move || focused(theme().ring))),
+            )
+            .children((!suffix.is_empty()).then(|| body(suffix).flex_none())),
+    )
+}
+/// Why what is in a field cannot be, under it.
+pub fn field_error(why: &'static str) -> View {
+    view()
+        .flex_row()
+        .gap_2()
+        .child(view().pt(px((LINE - ICON) / 2.)).child(icon_of(Glyph::Alert, ICON, || theme().destructive)))
+        .child(
+            caption(why)
+                .text_color(|| theme().destructive)
+                .flex_1()
+                .min_w_0()
+                .accessibility_live_region(|| nsh_core::LiveRegion::Polite),
+        )
+}
+
 // Menus.
 
 pub struct Command {
@@ -895,7 +977,7 @@ pub fn dialog(
     bar: impl IntoElement,
 ) -> impl IntoElement {
     let content = scroll().flex_1().child(view().px(px(INSET)).py_4().child(content));
-    framed(title.into(), close, true, content, bar)
+    framed(title.into(), close, DIALOG, true, content, bar)
 }
 /// The same for contents that scroll by themselves, such as a list.
 pub fn list_dialog(
@@ -904,7 +986,7 @@ pub fn list_dialog(
     content: impl IntoElement,
     bar: impl IntoElement,
 ) -> impl IntoElement {
-    framed(title.into(), close, true, content, bar)
+    framed(title.into(), close, DIALOG, true, content, bar)
 }
 /// A small one, no taller than what it asks takes.
 pub fn small_dialog(
@@ -914,17 +996,28 @@ pub fn small_dialog(
     bar: impl IntoElement,
 ) -> impl IntoElement {
     let content = scroll().flex_shrink(1.).min_h_0().child(view().p_2().child(content));
-    framed(title.into(), close, false, content, bar)
+    framed(title.into(), close, DIALOG_SMALL, false, content, bar)
+}
+/// One with a field for a long text: as wide as the large ones, and no taller
+/// than what it holds.
+pub fn form_dialog(
+    title: String,
+    close: impl Fn() + Copy + 'static,
+    content: impl IntoElement,
+    bar: impl IntoElement,
+) -> impl IntoElement {
+    framed(title.into(), close, DIALOG, false, view().p_2().child(content), bar)
 }
 fn framed(
     title: SharedString,
     close: impl Fn() + Copy + 'static,
+    width: f32,
     tall: bool,
     content: impl IntoElement,
     bar: impl IntoElement,
 ) -> impl IntoElement {
-    let frame = surface(view());
-    let frame = if tall { frame.max_w(px(DIALOG)).flex_1() } else { frame.max_w(px(DIALOG_SMALL)) };
+    let frame = surface(view()).max_w(px(width));
+    let frame = if tall { frame.flex_1() } else { frame };
     nsh_base::dialog()
         .animation(nsh_core::ModalAnimation::Fade)
         .label(title.clone())

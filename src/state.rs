@@ -5,6 +5,7 @@ use crate::data::loader::Loader;
 use crate::data::moving::{self, Job};
 use crate::data::store::{self, Favorites, Paths, Record, Reading, Settings, Trouble, Turns};
 use crate::data::thumbs::{self, Thumbs};
+use crate::data::naming;
 use crate::data::trash::{self, Binned, Failure, Kept as InBin, Plan};
 use crate::data::archive;
 use crate::keys::{self, Action, Changes};
@@ -14,6 +15,7 @@ use nsh_core::desktop::WindowMode;
 use nsh_core::element::Stored;
 use nsh_core::prelude::*;
 use std::collections::{HashMap, HashSet};
+use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -102,6 +104,8 @@ struct Kept {
     deletes: async_channel::Sender<(Vec<Item>, Option<u64>)>,
     restores: async_channel::Sender<Rc<Deletion>>,
     moves: async_channel::Sender<Move>,
+    /// Books to ask another name for.
+    names: async_channel::Sender<Item>,
     /// The move under way, to call it off.
     job: Arc<Job>,
     /// Books to open in another app, and those to show in Explorer.
@@ -113,15 +117,16 @@ enum Outside {
     Open(PathBuf),
     Reveal(PathBuf),
 }
-/// A book and the folder it goes to.
+/// A book and the folder it goes to, or the name it gets where it is.
 #[derive(Clone)]
 struct Trip {
     book: Item,
     to: PathBuf,
+    name: Option<OsString>,
     /// Its files as the move left them that this one takes back.
     was: Option<Plan>,
 }
-/// Books to take elsewhere.
+/// Books to take elsewhere, or one to give another name.
 struct Move {
     books: Vec<Trip>,
     /// The shelf they were chosen on, if they were.
@@ -150,6 +155,15 @@ pub struct Pick {
     pub books: Rc<Vec<Item>>,
     from: Option<u64>,
 }
+/// A book whose new name is being asked for.
+#[derive(Clone)]
+pub struct Naming {
+    pub book: Item,
+    /// Its name now, without the end that stays (see [`naming::split`]).
+    pub title: String,
+    pub suffix: String,
+    pub is_folder: bool,
+}
 /// How far a move is.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Progress {
@@ -160,6 +174,8 @@ pub struct Progress {
     /// How much is done, from 0 to 100.
     pub done: f32,
     pub undo: bool,
+    /// It is only another name.
+    pub renames: bool,
     pub stopping: bool,
 }
 /// What the last move or deletion came to.
@@ -221,6 +237,8 @@ pub struct State {
     pub busy: Signal<bool>,
     /// The dialog that asks where books are to go.
     pub picking: Signal<Option<Pick>>,
+    /// The dialog that asks for a book's new name.
+    pub naming: Signal<Option<Naming>>,
     pub moving: Signal<Option<Progress>>,
     /// How many books are on their way to the Recycle Bin, or back.
     pub deleting: Signal<usize>,
@@ -398,6 +416,21 @@ fn about(books: &[Item], plans: &[Plan]) -> String {
     parts.join("\n\n")
 }
 
+/// Looks whether a book can have a name. Blocks. With `no_settings` a folder may be
+/// a registered one.
+fn prepare_name(
+    book: &Path,
+    name: &OsStr,
+    registered: &[PathBuf],
+    was: Option<&Plan>,
+    no_settings: bool,
+) -> Result<moving::Ready, moving::Failure> {
+    if no_settings && book.is_dir() {
+        return Err(moving::Failure::Unknown);
+    }
+    moving::prepare_name(book, name, registered, was)
+}
+
 impl State {
     /// Made once, in the app's root, which its tasks live as long as.
     pub fn new() -> Self {
@@ -409,6 +442,7 @@ impl State {
         let (scans, scanned) = async_channel::unbounded::<Scan>();
         let (outside, to_open) = async_channel::unbounded::<Outside>();
         let (moves, to_move) = async_channel::unbounded::<Move>();
+        let (names, to_name) = async_channel::unbounded::<Item>();
         let (restores, to_restore) = async_channel::unbounded::<Rc<Deletion>>();
         let (deletes, to_delete) = async_channel::unbounded::<(Vec<Item>, Option<u64>)>();
         // Earlier versions kept how far a book was read: that is not to stay.
@@ -439,6 +473,7 @@ impl State {
             closed: signal_with(vec![], SignalEquals::Never),
             busy: signal(false),
             picking: signal_with(None, SignalEquals::Never),
+            naming: signal_with(None, SignalEquals::Never),
             moving: signal(None),
             deleting: signal(0),
             restoring: signal(false),
@@ -474,6 +509,7 @@ impl State {
                 deletes,
                 restores,
                 moves,
+                names,
                 job: Arc::default(),
                 outside,
                 _temp: temp,
@@ -545,6 +581,20 @@ impl State {
             }
         });
         // Here for the same reason: a menu's tasks end as it closes.
+        spawn(async move {
+            while let Ok(book) = to_name.recv().await {
+                let path = book.path.clone();
+                let is_folder = blocking(move || path.is_dir()).await.unwrap_or(false);
+                // Another dialog may have come meanwhile.
+                if s.busy.get_untracked() || untracked(|| s.in_dialog()) {
+                    continue;
+                }
+                let name = book.path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+                let (title, suffix) = naming::split(&name, is_folder);
+                let (title, suffix) = (title.to_owned(), suffix.to_owned());
+                s.naming.set(Some(Naming { book, title, suffix, is_folder }))
+            }
+        });
         spawn(async move {
             while let Ok(what) = to_open.recv().await {
                 let (path, went, title, about) = match what {
@@ -1142,8 +1192,48 @@ impl State {
     pub fn move_to(self, folder: &Path) {
         let Some(Pick { books, from }) = self.picking.get_untracked() else { return };
         self.picking.set(None);
-        let books = books.iter().map(|b| Trip { book: b.clone(), to: folder.into(), was: None }).collect();
+        let books = books.iter().map(|b| Trip { book: b.clone(), to: folder.into(), name: None, was: None });
+        let books = books.collect();
         self.send_off(Move { books, from, undo: false })
+    }
+    /// Asks for another name for a book.
+    pub fn rename(self, book: Item) {
+        if !self.busy.get_untracked() {
+            self.kept.with(|k| {
+                let _ = k.names.try_send(book);
+            })
+        }
+    }
+    /// The same for an open one, by its path.
+    pub fn rename_at(self, path: &Path) {
+        let item = untracked(|| {
+            let path = self.on_shelf(path)?;
+            self.items.with(|items| items.iter().find(|i| i.path == path).cloned())
+        });
+        self.rename(item.unwrap_or_else(|| Item {
+            path: path.into(),
+            name: library::name(path),
+            modified: 0,
+            size: 0,
+            cover: 0,
+        }))
+    }
+    /// Why the book being asked about cannot have that name, if so.
+    pub async fn why_not(self, book: &Path, name: &str) -> Option<&'static str> {
+        let (book, name) = (book.to_owned(), name.to_owned());
+        let registered = self.settings.with_untracked(|s| s.folders.clone());
+        let no_settings = self.no_settings();
+        let look = move || prepare_name(&book, OsStr::new(&name), &registered, None, no_settings).map(drop);
+        let looked = blocking(look).await.unwrap_or(Err(moving::Failure::Other));
+        looked.err().map(|e| e.why_named())
+    }
+    /// Gives it that name, its whole one.
+    pub fn rename_to(self, name: &str) {
+        let Some(Naming { book, .. }) = self.naming.get_untracked() else { return };
+        self.naming.set(None);
+        let Some(to) = book.path.parent().map(Path::to_owned) else { return };
+        let trip = Trip { book, to, name: Some(name.into()), was: None };
+        self.send_off(Move { books: vec![trip], from: None, undo: false })
     }
     /// Takes the books of the last move or deletion back to where they were.
     pub fn undo(self) {
@@ -1187,11 +1277,19 @@ impl State {
             }
         })
     }
-    /// The same as the app is to end; back once nothing is on its way: whether
-    /// it still is to then, as nothing is left to tell.
+    /// The same as the app is to end (see [`Self::move_to_close`]).
     pub async fn stop_to_close(self) -> bool {
-        self.closing.set(true);
         self.stop_moving();
+        self.move_to_close().await
+    }
+    /// Whether what is on its way is only another name.
+    pub fn is_renaming(self) -> bool {
+        self.moving.with_untracked(|m| m.as_ref().is_some_and(|m| m.renames))
+    }
+    /// Lets the move under way end, as the app is to: whether it still is
+    /// then, as nothing is left to tell.
+    pub async fn move_to_close(self) -> bool {
+        self.closing.set(true);
         while self.moving.with_untracked(|m| m.is_some()) {
             timer(Duration::from_millis(20)).await
         }
@@ -1209,21 +1307,25 @@ impl State {
     async fn carry(self, Move { books, from, undo }: Move) {
         let job = self.kept.with(|k| k.job.clone());
         let registered = self.settings.with_untracked(|s| s.folders.clone());
+        let renames = books.iter().any(|t| t.name.is_some());
         // Those there already have nowhere to go.
-        let (there, books): (Vec<_>, Vec<_>) =
-            books.into_iter().partition(|t| t.book.path.parent().is_some_and(|p| same(p, &t.to)));
+        let (there, books): (Vec<_>, Vec<_>) = books.into_iter().partition(|t| {
+            t.name.is_none() && t.book.path.parent().is_some_and(|p| same(p, &t.to))
+        });
+        let why = if renames { moving::Failure::why_named } else { moving::Failure::why };
         let many = books.len();
         let show = |at: usize, name: &str, done: f32| {
-            let next = Progress { at, many, name: name.into(), done, undo, stopping: job.stopped() };
+            let next = Progress { at, many, name: name.into(), done, undo, renames, stopping: job.stopped() };
             self.moving.set(Some(next))
         };
         show(1, books.first().map_or("", |t| t.book.name.as_str()), 0.);
         let all: Vec<_> = books.iter().map(|t| (t.book.path.clone(), t.to.clone())).collect();
-        let weight = blocking(move || moving::weigh(&all)).await.unwrap_or(0);
+        let weigh = move || if renames { 0 } else { moving::weigh(&all) };
+        let weight = blocking(weigh).await.unwrap_or(0);
         let mut gone: HashSet<PathBuf> = there.into_iter().map(|t| t.book.path).collect();
         let no_settings = self.no_settings();
         let (mut back, mut failed) = (vec![], vec![]);
-        for (i, Trip { book, to, was }) in books.iter().enumerate() {
+        for (i, Trip { book, to, name, was }) in books.iter().enumerate() {
             let done = || match weight {
                 0 => i as f32 / many as f32 * 100.,
                 all => (job.bytes() as f32 / all as f32 * 100.).min(100.),
@@ -1231,8 +1333,11 @@ impl State {
             show(i + 1, &book.name, done());
             let look = {
                 let (path, to, job) = (book.path.clone(), to.clone(), job.clone());
-                let (registered, was) = (registered.clone(), was.clone());
+                let (registered, was, name) = (registered.clone(), was.clone(), name.clone());
                 blocking(move || {
+                    if let Some(name) = name {
+                        return prepare_name(&path, &name, &registered, was.as_ref(), no_settings);
+                    }
                     // It may be a registered one.
                     if no_settings && path.is_dir() {
                         return Err(moving::Failure::Unknown);
@@ -1263,10 +1368,11 @@ impl State {
                         let path = ready.finish(&job)?;
                         // Nothing else that is there by now goes back with it.
                         let left = trash::plan(&path, &registered).of(&places);
-                        let new = Item { path, ..old.clone() };
+                        let new = Item { name: library::name(&path), path, ..old.clone() };
                         // Its cover is still good, under another name.
                         let (was, is) = (thumbs::file(&dir, &old), thumbs::file(&dir, &new));
-                        let cover = std::fs::copy(was, is).is_ok();
+                        // Which is the same but for the capitals.
+                        let cover = if was == is { is.exists() } else { std::fs::copy(was, is).is_ok() };
                         Ok((new, cover, left))
                     });
                     went.await.unwrap_or(Err(moving::Failure::Other))
@@ -1274,18 +1380,32 @@ impl State {
             };
             let entry = Entry {
                 at: now(),
-                act: if undo { Act::Undo } else { Act::Move },
+                act: match (renames, undo) {
+                    (false, false) => Act::Move,
+                    (false, true) => Act::Undo,
+                    (true, false) => Act::Rename,
+                    (true, true) => Act::Unname,
+                },
                 from: book.path.clone(),
-                to: Some(to.join(book.path.file_name().unwrap_or_default())),
-                why: went.as_ref().err().map(|f| f.why().into()),
+                to: Some(to.join(name.as_deref().or(book.path.file_name()).unwrap_or_default())),
+                why: went.as_ref().err().map(|f| why(*f).into()),
             };
             self.log(vec![entry]).await;
             match went {
                 Ok((new, cover, left)) => {
                     self.follow(book, &new, cover, from);
+                    let here = self.here();
+                    if renames
+                        && self.active.get_untracked().is_none()
+                        && here.focused.with_untracked(|f| f.as_ref().is_some_and(|f| f.path == new.path))
+                    {
+                        // Its name may have taken it far from where it was.
+                        here.to_covers.update(|n| *n += 1)
+                    }
                     gone.insert(book.path.clone());
                     if let Some(was) = book.path.parent() {
-                        back.push(Trip { book: new, to: was.to_owned(), was: Some(left) })
+                        let name = name.as_ref().and(book.path.file_name()).map(Into::into);
+                        back.push(Trip { book: new, to: was.to_owned(), name, was: Some(left) })
                     }
                 }
                 Err(e) => {
@@ -1312,7 +1432,10 @@ impl State {
         }
         if !failed.is_empty() {
             let (title, mut about) = (
-                if undo {
+                if renames {
+                    let what = if undo { "元に戻せませんでした" } else { "変更できませんでした" };
+                    format!("「{}」の名前を{what}", failed[0].0.name)
+                } else if undo {
                     format!("{}冊を元の場所へ戻せませんでした", failed.len())
                 } else {
                     format!("{}冊を移動できませんでした", failed.len())
@@ -1328,7 +1451,11 @@ impl State {
             for kind in kinds {
                 let names: Vec<_> =
                     failed.iter().filter(|(_, e)| *e == kind).map(|(b, _)| b.name.as_str()).collect();
-                about.push(format!("{}\n{}", kind.why(), listed(names.into_iter(), NAMED)))
+                about.push(if renames {
+                    why(kind).to_owned()
+                } else {
+                    format!("{}\n{}", why(kind), listed(names.into_iter(), NAMED))
+                })
             }
             let _ = nsh_base::alert_dialog()
                 .title(title)
@@ -1341,6 +1468,11 @@ impl State {
         let text = match (&back[..], undo) {
             ([], _) if stopped > 0 => "移動を中止しました".to_owned(),
             ([], _) => return,
+            ([Trip { book: one, name: Some(was), .. }], undo) => {
+                let was = library::name(&one.path.with_file_name(was));
+                let what = if undo { "戻しました" } else { "変更しました" };
+                format!("「{was}」の名前を「{}」に{what}", one.name)
+            }
             ([Trip { book: one, .. }], true) => format!("「{}」を元の場所へ戻しました", one.name),
             (some, true) => format!("{}冊を元の場所へ戻しました", some.len()),
             ([Trip { book: one, .. }], false) => format!("「{}」を「{}」へ移動しました", one.name, place_of(one)),
@@ -1383,7 +1515,8 @@ impl State {
                     if let Closed::Book { tab, .. } = c
                     {
                         if same(&tab.path, &old.path) {
-                            tab.path = new.path.clone()
+                            tab.path = new.path.clone();
+                            tab.name = new.name.clone()
                         }
                         tab.follow(&old.path, &new.path)
                     }
@@ -1415,7 +1548,8 @@ impl State {
             if old == new && reader.is_none_or(|r| !r.has_let_go()) {
                 continue;
             }
-            self.renew(Tab { path: new.into(), ..self.at_page(tab) }, true)
+            let (path, name) = (new.into(), library::name(new));
+            self.renew(Tab { path, name, ..self.at_page(tab) }, true)
         }
     }
 
@@ -1447,6 +1581,7 @@ impl State {
     /// A dialog of the app's own has the keyboard: no shortcut runs.
     pub fn in_dialog(self) -> bool {
         self.keys_open.get() || self.history_open.get() || self.picking.with(|p| p.is_some())
+            || self.naming.with(|n| n.is_some())
     }
 
     /// Opens a book in the app Windows has for its kind of file; a folder

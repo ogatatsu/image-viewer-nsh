@@ -57,6 +57,7 @@ actions! {
     ShelfFavorite "shelf-favorite" Shelf "お気に入りに追加 / 外す" ["b"];
     Toggle "choose" Shelf "1冊ずつ選ぶ / 外す" ["ctrl+space", "ctrl+enter"];
     ChooseAll "choose-all" Shelf "すべて選択" ["ctrl+a"];
+    ShelfRename "shelf-rename" Shelf "名前を変更" ["f2"];
     ShelfMove "shelf-move" Shelf "別のフォルダへ移動" ["m"];
     ShelfDelete "shelf-delete" Shelf "ファイルを削除" ["delete"];
     Left "left" Reader "左へめくる" ["left"];
@@ -73,6 +74,7 @@ actions! {
     BookFavorite "book-favorite" Reader "お気に入りに追加 / 外す" ["b"];
     DuplicateTab "duplicate-tab" Reader "タブを複製" ["ctrl+shift+d"];
     FullScreen "full-screen" Reader "全画面" ["f"];
+    BookRename "book-rename" Reader "名前を変更" ["f2"];
     BookDelete "book-delete" Reader "ファイルを削除" ["delete"];
 }
 

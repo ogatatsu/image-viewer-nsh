@@ -133,7 +133,7 @@ fn sidebar(h: Shelf) -> View {
                     })
                     .flex_1(),
                 )
-                .child(ui::tool(Tool::new("移動と削除の履歴…", Glyph::History), move || {
+                .child(ui::tool(Tool::new("ファイル操作の履歴…", Glyph::History), move || {
                     s.history_open.set(true)
                 })),
         )
@@ -286,9 +286,7 @@ fn books(h: Shelf) -> View {
         within.set(false);
         drop(set_timeout(MOMENT, move || keeps.set(within.get_untracked())))
     });
-    // Which book that is, and where it was: it stays the same one as others
-    // come before it or the order changes.
-    let held = stored(None::<(usize, PathBuf)>);
+    let held = h.held;
     let moved = signal(0u64);
     effect(move || {
         let (books, at) = (shown.get(), current.get());
@@ -516,6 +514,7 @@ fn books(h: Shelf) -> View {
         // With books chosen the key is theirs, wherever the focus is.
         if !h.choosing.get() {
             bind(Action::ShelfDelete, delete);
+            bind(Action::ShelfRename, |h, item| h.state.rename(item));
             bind(Action::ShelfMove, take_away)
         }
     });
@@ -719,6 +718,11 @@ fn cell(
             take_away(h, item)
         }
     };
+    let rename = move || {
+        if let Some(item) = item.get_untracked() {
+            s.rename(item)
+        }
+    };
     let flip_favorite = move || {
         if let Some(item) = item.get_untracked() {
             s.flip_favorite(&item.path)
@@ -823,10 +827,14 @@ fn cell(
             })
             .keys(move || s.key_name(Action::Toggle))
             .apart(),
+            Command::new("名前を変更…", rename)
+                .keys(move || s.key_name(Action::ShelfRename))
+                // Several chosen books cannot have one name.
+                .enabled(move || !s.busy.get() && !(chosen() && h.chosen_shown().len() > 1))
+                .apart(),
             Command::new("別のフォルダへ移動…", take_away)
                 .keys(move || s.key_name(Action::ShelfMove))
-                .enabled(move || !s.busy.get())
-                .apart(),
+                .enabled(move || !s.busy.get()),
             Command::new("削除…", delete)
                 .keys(move || s.key_name(Action::ShelfDelete))
                 .enabled(move || !s.busy.get()),

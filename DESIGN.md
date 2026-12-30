@@ -71,13 +71,21 @@ while books are chosen, as "all" is what it finds; Escape or the button in it cl
 it for the covers. Choosing is off where there are no books. As choosing begins or ends the bar's
 buttons change, and the focus one of them had goes to the covers.
 
-## Moving and history
+## Moving, naming and history
 
 Books go to a registered folder, chosen in a 440 point dialog no taller than its
 rows. A row has the folder's name over its path, as two may share a name; one
 that cannot be chosen is dimmed and says why ("未接続", "今の場所"). The first
 other one has the focus, the arrows go between them, and choosing is the whole
 answer: there is no question after it, as the move can be taken back.
+
+A new name is asked for in a dialog as wide as the shortcuts', as names are long, and no taller than
+its field. The name is all chosen at first; the extension, or the ".part1.rar" of a split RAR, stays
+and stands after the field. What cannot be a name is said under the field as it is typed, and
+what the files say against it (another has it) once it is given: the dialog stays with what was
+written. The button is off until there is another name that can be. Enter gives it, Escape puts the
+dialog away. One book at a time: with several chosen the command is dimmed. It ends in the card of a
+move with "元に戻す", and the covers scroll to the book where its name takes it.
 
 What a move says is a 360 point card in the corner, clear of the reader's bar.
 While it lasts, and only after 300 ms, the card has the count, the title, a bar
@@ -113,8 +121,8 @@ question. In a bar under 660 points the buttons to move and delete are icons.
 Pages are read right to left unless the book is set otherwise, two at a time,
 with the cover alone; that button is off page by page. The pages are no stop of
 Tab, as the keys turn them anyway. A right click on them has the shelf's menu for the
-book; the menu of its tab, which the keyboard reaches, shows it in Explorer and moves
-it. Moving is there only for books of the shelf. A wide page is a spread by itself. Transparent pages lie on white paper, in dark too. The slider runs the
+book; the menu of its tab, which the keyboard reaches, shows it in Explorer renames
+and moves it. Moving is there only for books of the shelf. A wide page is a spread by itself. Transparent pages lie on white paper, in dark too. The slider runs the
 way the book is read. The book can be deleted from its bar, always after a
 question; its tab closes, and comes back in its place and at its page if the file could not go. In full screen the
 strip and the bar leave the page. Each comes back by itself: when the pointer
@@ -193,6 +201,8 @@ of the keyboard in use. No shortcut runs while the dialog is open.
   it. Facts still being read show as "…".
 - The shortcuts dialog: fades in and out by the system's dialog motion. Chips,
   the waiting field and notes in it come at once, as answers to a press.
+- A new name: as the shortcuts dialog. What is wrong with it shows at once, as an answer to a key; the
+  field's line changes color over 120 ms.
 - Choosing a folder, and the history: as the shortcuts dialog. The rows answer
   hover and press with color over 120 ms, as the folders on the left do.
 - The card of a move: fades in and rises 8 points over 180 ms ease-out, fades out

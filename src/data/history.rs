@@ -15,6 +15,9 @@ pub enum Act {
     Delete,
     /// A deletion taken back.
     Restore,
+    Rename,
+    /// A name given back.
+    Unname,
 }
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Entry {
