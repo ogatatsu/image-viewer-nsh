@@ -57,12 +57,6 @@ pub fn App() -> impl IntoElement {
     let open = signal(true);
     let moving = computed(move || s.moving.with(|m| m.is_some()));
     let asked = s.asked;
-    spawn(async move {
-        loop {
-            let start = next_second_instance().await;
-            s.take(given(&start), false);
-        }
-    });
     window()
         .id("main")
         .title("漫画ビューア")
@@ -224,6 +218,18 @@ fn content(s: State) -> impl IntoElement {
         s.at_bars.set(None)
     });
     follow_arrows(s, &window);
+    // Starting the app again comes back to this window, with or without files:
+    // NSH only tells of the start. Here, as the ref in `App` is not a window's.
+    spawn({
+        let window = window.clone();
+        async move {
+            loop {
+                let start = next_second_instance().await;
+                window.focus();
+                s.take(given(&start), false);
+            }
+        }
+    });
     bind_keys(s, window);
     if s.unread {
         spawn(async {

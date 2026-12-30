@@ -1351,6 +1351,32 @@ fn the_keyboard_brings_the_bars_of_the_full_screen_back() -> Test {
     app.wait_for("label:全画面")
 }
 #[test]
+fn starting_the_app_again_brings_its_window_forward() -> Test {
+    use nsh_core::single_instance::SecondInstance;
+    let library = library();
+    let mut app = shelf(&library)?;
+    let asked = |app: &Headless| {
+        let asks = app.screen().commands().iter().map(|(_, c)| format!("{c:?}"));
+        asks.filter(|c| c.contains("Request(Focus)")).count()
+    };
+    let again = |app: &Headless, args: Vec<String>| {
+        app.engine().control().dispatch_event(
+            nsh_core::ROOT_ID,
+            nsh_core::EventKind::SecondInstance,
+            SecondInstance::new(args, library.path().to_string_lossy()).to_payload(),
+        )
+    };
+    let before = asked(&app);
+    again(&app, vec![]);
+    app.wait(Duration::from_millis(300))?;
+    assert_eq!(asked(&app), before + 1);
+    // With a book, which opens too.
+    again(&app, vec!["本 10.zip".to_owned()]);
+    app.wait_for("1 / 4")?;
+    assert_eq!(asked(&app), before + 2);
+    Ok(())
+}
+#[test]
 fn the_shelf_can_leave_full_screen_and_enter_it() -> Test {
     let library = library();
     let mut app = shelf_in(start_on(Os::Linux), library.path(), "label:本 10")?;
