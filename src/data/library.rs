@@ -41,7 +41,12 @@ pub fn scan(root: &Path) -> Option<Found> {
     }
     std::fs::read_dir(root).ok()?;
     let mut out = Found::default();
-    walk(root, 0, &mut out);
+    // Not by recursion: how deep the folders go is not for the stack to bear.
+    // Links are no folders here, so there is no circle to go around in.
+    let mut left = vec![root.to_owned()];
+    while let Some(dir) = left.pop() {
+        look(&dir, &mut left, &mut out)
+    }
     // The drive may have gone meanwhile.
     if !out.unread.is_empty() {
         log::warn!("not read: {:?}", out.unread);
@@ -49,11 +54,8 @@ pub fn scan(root: &Path) -> Option<Found> {
     }
     Some(out)
 }
-fn walk(dir: &Path, depth: usize, out: &mut Found) {
-    // Deep enough for any shelf, and an end to folders linked in a circle.
-    if depth > 16 {
-        return;
-    }
+/// The books in `dir` itself; the folders in it are `left` to look at.
+fn look(dir: &Path, left: &mut Vec<PathBuf>, out: &mut Found) {
     let mut first: Option<(String, std::fs::DirEntry)> = None;
     let Ok(entries) = std::fs::read_dir(dir) else {
         out.unread.push(dir.into());
@@ -75,7 +77,7 @@ fn walk(dir: &Path, depth: usize, out: &mut Found) {
             if entry.file_name().to_string_lossy().ends_with(super::moving::PART) {
                 continue;
             }
-            walk(&path, depth + 1, out);
+            left.push(path)
         } else if archive::is_archive(&path) {
             if !archive::is_book(&path) {
                 continue;
@@ -185,6 +187,24 @@ mod tests {
         assert_eq!(names, ["a", "v2", "第1巻"]);
         assert!(scan(dir.path()).unwrap().unread.is_empty());
         assert!(scan(&dir.path().join("gone")).is_none());
+    }
+    #[test]
+    fn books_are_found_at_any_depth_but_not_through_links() {
+        let dir = tempfile::tempdir().unwrap();
+        let deep = (0..100).fold(dir.path().to_owned(), |d, n| d.join(format!("{n}")));
+        std::fs::create_dir_all(&deep).unwrap();
+        std::fs::write(deep.join("本.zip"), "x").unwrap();
+        // A junction, which takes no rights to make, back to the start.
+        let link = dir.path().join("0").join("輪");
+        let made = std::process::Command::new("cmd")
+            .args(["/c", "mklink", "/J"])
+            .args([&link, dir.path()])
+            .output()
+            .unwrap();
+        assert!(made.status.success() && link.join("0").is_dir());
+        let found = scan(dir.path()).unwrap();
+        assert_eq!(found.items.iter().map(|i| &*i.name).collect::<Vec<_>>(), ["本"]);
+        assert_eq!(found.unread, Vec::<PathBuf>::new());
     }
     #[test]
     fn the_books_beside_one_are_those_of_its_folder() {
