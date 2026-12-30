@@ -502,6 +502,7 @@ impl State {
                 }
                 s.keep(scan.number, scan.items.clone());
                 batch(|| {
+                    s.forget_covers(&scan.items);
                     s.scanning.set(false);
                     s.missing.set(scan.missing);
                     s.items.set(Rc::new(scan.items));
@@ -563,6 +564,18 @@ impl State {
             untracked(|| s.fill_covers())
         });
         s
+    }
+    /// The thumbnail of a book that was gone was removed (see [`Self::keep`]):
+    /// whether one is there is known only for the books listed before too.
+    fn forget_covers(self, items: &[Item]) {
+        let files = |items: &[Item]| -> HashSet<_> {
+            items.iter().map(|i| self.cover_file(i)).collect()
+        };
+        let (old, new) = (self.items.with_untracked(|i| files(i)), files(items));
+        let stays = |file: &PathBuf| old.contains(file) && new.contains(file);
+        if self.covers.with_untracked(|c| !c.keys().all(stays)) {
+            self.covers.update(|c| c.retain(|f, _| stays(f)))
+        }
     }
     /// Asks for the thumbnails of all books; those there are stay.
     fn fill_covers(self) {
