@@ -32,6 +32,14 @@ impl Plan {
         let seen = files.iter().filter_map(|f| Some((f.clone(), stamp(f)?))).collect();
         Self { book: book.into(), files, is_folder, keeps_folder, unsure: false, seen }
     }
+    /// The same with none but those of `files`, for a book that is no folder.
+    pub fn of(mut self, files: &[PathBuf]) -> Self {
+        if !self.is_folder {
+            self.files.retain(|f| files.contains(f));
+            self.seen.retain(|f, _| files.contains(f))
+        }
+        self
+    }
     /// Whether a file is not the one that was asked about.
     fn is_changed(&self) -> bool {
         self.files.iter().any(|f| stamp(f).is_some_and(|now| self.seen.get(f) != Some(&now)))
@@ -63,6 +71,8 @@ pub enum Failure {
     Away,
     /// Its files were replaced after the question.
     Changed,
+    /// Some of its files are in the bin, and could not be brought back.
+    Torn,
     Other,
 }
 impl Failure {
@@ -71,6 +81,7 @@ impl Failure {
             Self::NoBin => "ごみ箱を使えないドライブにあるため、完全に消えてしまわないよう削除を中止しました。",
             Self::Away => "ドライブがつながっていません。つなぎ直してから、もう一度お試しください。",
             Self::Changed => "確認している間にファイルの中身が変わったため、削除を中止しました。もう一度お試しください。",
+            Self::Torn => "一部のファイルだけがごみ箱へ移り、元に戻せませんでした。Windowsのごみ箱から元に戻してください。",
             Self::Other => "ほかのアプリで開いているか、削除する権限がない可能性があります。",
         }
     }
@@ -94,6 +105,8 @@ pub enum Kept {
     Taken,
     /// Its drive is not connected.
     Away,
+    /// Some of its files came back, and the others did not.
+    Torn,
     Other,
 }
 impl Kept {
@@ -102,6 +115,7 @@ impl Kept {
             Self::Gone => "ごみ箱にファイルが見つかりません。すでに元に戻したか、ごみ箱を空にした可能性があります。",
             Self::Taken => "元の場所に同じ名前のファイルかフォルダがあります。削除した本はごみ箱に残っています。",
             Self::Away => "ドライブがつながっていません。つなぎ直してから、Windowsのごみ箱で元に戻してください。",
+            Self::Torn => "一部のファイルだけが元の場所に戻りました。残りはWindowsのごみ箱から元に戻してください。",
             Self::Other => "ほかのアプリで開いているか、元の場所に書き込む権限がない可能性があります。削除した本はごみ箱に残っています。",
         }
     }
@@ -176,13 +190,20 @@ fn place(file: &Path) -> Result<Option<unrar::VolumeInfo>, Held> {
 /// The files of an archive: a split RAR has more than the one it shows as.
 pub(super) fn volumes(book: &Path) -> Result<Vec<PathBuf>, Held> {
     let mut files = vec![book.to_owned()];
+    files.extend(parts_in(book, book.parent().ok_or(Held)?)?);
+    Ok(files)
+}
+/// The files in `folder` that are, or would be there, later parts of the
+/// split RAR `book`.
+pub(super) fn parts_in(book: &Path, folder: &Path) -> Result<Vec<PathBuf>, Held> {
+    let mut files = vec![];
     let name = |p: &Path| p.file_name().map(|n| n.to_string_lossy().to_lowercase());
     let Some(first) = name(book) else { return Ok(files) };
     let Some(stem) = first.strip_suffix(".rar") else { return Ok(files) };
     if place(book)?.is_none_or(|v| v == unrar::VolumeInfo::None) {
         return Ok(files);
     }
-    let entries = book.parent().and_then(|p| std::fs::read_dir(p).ok()).ok_or(Held)?;
+    let entries = std::fs::read_dir(folder).map_err(|_| Held)?;
     let entries = entries.collect::<Result<Vec<_>, _>>().map_err(|_| Held)?;
     let others: Vec<(String, PathBuf)> = entries
         .into_iter()
@@ -268,6 +289,7 @@ fn put_back(Binned(files): &Binned) -> Result<(), Kept> {
         moving::Failure::Gone => Kept::Gone,
         moving::Failure::Taken => Kept::Taken,
         moving::Failure::Away => Kept::Away,
+        moving::Failure::Torn => Kept::Torn,
         _ => Kept::Other,
     })?;
     for note in files.iter().filter_map(|(_, bin)| note_of(bin)) {
@@ -297,14 +319,18 @@ pub(super) fn is_there(file: &Path) -> Result<bool, Failure> {
         Err(_) => Err(Failure::Other),
     }
 }
+/// All the files of a book, or none.
 fn one(plan: &Plan) -> Result<Binned, Failure> {
+    let there = |f: &&PathBuf| f.symlink_metadata().is_ok();
+    let had: Vec<_> = plan.files.iter().filter(there).collect();
     let mut last = Ok(());
     let (mut tried, mut gone) = (vec![], vec![]);
     // A page of it may still be being read.
     for wait in [0, 300, 1000] {
         std::thread::sleep(Duration::from_millis(wait));
         if plan.is_changed() {
-            return Err(Failure::Changed);
+            last = Err(Failure::Changed);
+            break;
         }
         let mut left = plan.targets();
         let mut unknown = None;
@@ -337,7 +363,16 @@ fn one(plan: &Plan) -> Result<Binned, Failure> {
             break;
         }
     }
-    last?;
+    if let Err(e) = last {
+        // Those that went before the one that could not come back.
+        let back = gone.is_empty() || put_back(&Binned(gone)).is_ok();
+        // Of a drive that is away nothing is known.
+        let whole = back && !had.iter().any(|f| is_there(f) == Ok(false));
+        if !whole {
+            log::warn!("in part in the bin: {}", plan.book.display())
+        }
+        return Err(if whole { e } else { Failure::Torn });
+    }
     // Half a book is not to come back as if it were all of it.
     if let Some(lost) = tried.iter().find(|f| !gone.iter().any(|(was, _)| was == *f)) {
         log::warn!("not known where in the bin: {}", lost.display());

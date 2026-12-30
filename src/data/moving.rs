@@ -38,6 +38,10 @@ pub enum Failure {
     Unwritten,
     /// Its files could not get their names back: the copy is the book now.
     Stuck,
+    /// Files there would pass for parts of it.
+    Mingled,
+    /// Some of its files went, and could not be brought back.
+    Torn,
     /// Called off.
     Stopped,
     Other,
@@ -56,6 +60,8 @@ impl Failure {
             Self::Full => "移動先の空き容量が足りません。",
             Self::Unwritten => "移動先のドライブに正しく書き込めませんでした。",
             Self::Stuck => "元のファイルの名前を戻せなかったため、移動先のコピーを残しました。元の場所にある、名前が「.viewer-part」で終わるファイルは、移動先の本を確かめるまで消さないでください。",
+            Self::Mingled => "移動先に、この本のパートと見分けのつかない分割 RAR のファイルがあります。",
+            Self::Torn => "一部のファイルだけが移動先へ移り、元に戻せませんでした。本のファイルが元の場所と移動先に分かれています。エクスプローラーでどちらかにまとめてください。",
             Self::Stopped => "移動を中止しました。",
             Self::Other => "ほかのアプリで開いているか、移動する権限がない可能性があります。",
         }
@@ -206,6 +212,14 @@ pub fn prepare_known(
     if pieces.iter().any(|p| p.to.symlink_metadata().is_ok()) {
         return Err(Failure::Taken);
     }
+    // Among them it would be another book, and take them along from there.
+    if !plan.is_folder {
+        match trash::parts_in(book, to) {
+            Ok(others) if others.is_empty() => {}
+            Ok(_) => return Err(Failure::Mingled),
+            Err(trash::Held) => return Err(Failure::Other),
+        }
+    }
     let mut ready =
         Ready { book: book.into(), plan, registered: registered.into(), pieces, copied: false };
     if AS_COPY.get().is_some() || !same_drive(book.parent().unwrap_or(book), to) {
@@ -215,6 +229,10 @@ pub fn prepare_known(
 }
 
 impl Ready {
+    /// Where its files, or its folder, go.
+    pub fn places(&self) -> Vec<PathBuf> {
+        self.pieces.iter().map(|p| p.to.clone()).collect()
+    }
     /// Puts the book in its new place and says where that is. No reader has
     /// it open by now. Blocks.
     pub fn finish(mut self, job: &Job) -> Done<PathBuf> {
@@ -273,7 +291,9 @@ impl Ready {
         });
         if let Err(e) = placed {
             self.clear_parts();
-            return Err(e.into());
+            // Those that kept their place are copies too: the book is whole.
+            self.pieces.iter().filter(|p| p.is_placed()).for_each(|p| clear(&p.to));
+            return Err(e.reason());
         }
         // Out of the way under another name first: that cannot be done to
         // one in use, which then stays whole.
@@ -281,7 +301,8 @@ impl Ready {
             self.check()?;
             all_or_none(&self.pieces, |p| rename(&p.from, &p.aside), |p| rename(&p.aside, &p.from))
         })
-        .map_err(Failure::from)
+        // What is still aside is put back below.
+        .map_err(Error::reason)
         .and_then(|()| {
             // Something may have come into the folder at the last moment, or
             // the copy be gone, with its drive or by itself.
@@ -330,6 +351,17 @@ pub(super) enum Error {
     /// In use, or not allowed: the one may pass.
     Refused,
     For(Failure),
+    /// Stopped halfway for this, and what was done could not be undone.
+    Torn(Failure),
+}
+impl Error {
+    /// Why the step was not done, whatever became of those before it.
+    fn reason(self) -> Failure {
+        match self {
+            Self::Torn(why) => why,
+            other => other.into(),
+        }
+    }
 }
 impl From<Failure> for Error {
     fn from(f: Failure) -> Self {
@@ -340,6 +372,7 @@ impl From<Error> for Failure {
     fn from(e: Error) -> Self {
         match e {
             Error::For(f) => f,
+            Error::Torn(_) => Self::Torn,
             _ => Self::Other,
         }
     }
@@ -372,7 +405,8 @@ pub(super) fn insist(step: impl Fn() -> Result<(), Error>) -> Result<(), Error> 
     }
     last
 }
-/// Does a step for each piece, or for none: those done are undone.
+/// Does a step for each piece, or for none: those done are undone, or it is
+/// [`Error::Torn`].
 pub(super) fn all_or_none<T: std::fmt::Debug>(
     pieces: &[T],
     step: impl Fn(&T) -> Result<(), Error>,
@@ -380,12 +414,14 @@ pub(super) fn all_or_none<T: std::fmt::Debug>(
 ) -> Result<(), Error> {
     for (i, piece) in pieces.iter().enumerate() {
         if let Err(e) = step(piece) {
+            let mut torn = false;
             for done in pieces[..i].iter().rev() {
-                if let Err(e) = back(done) {
-                    log::warn!("not put back: {done:?}: {e:?}")
+                if let Err(e) = insist(|| back(done)) {
+                    log::warn!("not put back: {done:?}: {e:?}");
+                    torn = true
                 }
             }
-            return Err(e);
+            return Err(if torn { Error::Torn(e.reason()) } else { e });
         }
     }
     Ok(())
@@ -826,6 +862,67 @@ mod tests {
         std::fs::remove_file(p.to.join("b")).unwrap();
         assert!(go().is_ok());
         assert_eq!(listed(&p.from), Vec::<String>::new());
+    }
+    #[test]
+    fn a_split_book_that_could_not_be_put_back_is_told_apart() {
+        let p = places();
+        let pieces = ["a", "b"].map(|n| {
+            std::fs::write(p.from.join(n), n).unwrap();
+            Piece::new(p.from.join(n), p.to.join(n))
+        });
+        let step = |piece: &Piece| {
+            // As the second is refused, another takes the name of the first.
+            if piece.from.ends_with("b") {
+                std::fs::write(p.from.join("a"), "another").unwrap();
+                return Err(Error::For(Failure::Full));
+            }
+            rename(&piece.from, &piece.to)
+        };
+        let e = all_or_none(&pieces, step, |p| rename(&p.to, &p.from)).unwrap_err();
+        assert!(matches!(e, Error::Torn(Failure::Full)), "{e:?}");
+        assert_eq!(Failure::from(e), Failure::Torn);
+        // Neither is lost.
+        assert_eq!(std::fs::read(p.from.join("a")).unwrap(), b"another");
+        assert_eq!(std::fs::read(p.to.join("a")).unwrap(), b"a");
+    }
+    #[test]
+    fn a_split_book_does_not_go_among_parts_like_its_own() {
+        use trash::tests::rar;
+        for copy in [false, true] {
+            let p = places();
+            for (name, part) in [("x.part1.rar", 0), ("x.part2.rar", 1), ("y.rar", 0), ("y.r00", 1)] {
+                std::fs::write(p.from.join(name), rar(Some(part))).unwrap();
+            }
+            for (name, part) in [("x.part3.rar", 2), ("y.r05", 6)] {
+                std::fs::write(p.to.join(name), rar(Some(part))).unwrap();
+            }
+            for name in ["x.part1.rar", "y.rar"] {
+                assert_eq!(go(&p.from.join(name), &p.to, copy), Err(Failure::Mingled));
+            }
+            assert_eq!(listed(&p.from).len(), 4);
+            // What only has such a name is no part.
+            std::fs::write(p.to.join("x.part3.rar"), rar(None)).unwrap();
+            assert!(go(&p.from.join("x.part1.rar"), &p.to, copy).is_ok());
+        }
+    }
+    #[test]
+    fn a_part_that_came_later_is_not_taken_back_with_the_book() {
+        use trash::tests::rar;
+        let p = places();
+        for (name, part) in [("x.part1.rar", 0), ("x.part2.rar", 1)] {
+            std::fs::write(p.from.join(name), rar(Some(part))).unwrap();
+        }
+        let job = Job::default();
+        let ready = prepare(&p.from.join("x.part1.rar"), &p.to, &[], &job).unwrap();
+        let places = ready.places();
+        std::fs::write(p.to.join("x.part3.rar"), rar(Some(2))).unwrap();
+        let there = ready.finish(&job).unwrap();
+        let was = trash::plan(&there, &[]).of(&places);
+        assert_eq!(was.files.len(), 2);
+        let back = || prepare_known(&there, &p.from, &[], Some(&was), &job);
+        assert_eq!(back().err(), Some(Failure::Replaced));
+        std::fs::remove_file(p.to.join("x.part3.rar")).unwrap();
+        assert!(back().is_ok());
     }
     #[test]
     fn paths_of_any_length_go() {

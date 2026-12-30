@@ -996,7 +996,7 @@ impl State {
         self.deleting.set(0);
         if !failed.is_empty() {
             let names = listed(failed.iter().map(|(b, _)| b.name.as_str()), NAMED);
-            let why: Vec<_> = [Failure::NoBin, Failure::Away, Failure::Changed, Failure::Other]
+            let why: Vec<_> = [Failure::Torn, Failure::NoBin, Failure::Away, Failure::Changed, Failure::Other]
                 .into_iter()
                 .filter(|kind| failed.iter().any(|(_, f)| f == kind))
                 .map(Failure::why)
@@ -1077,7 +1077,7 @@ impl State {
             self.restoring.set(false)
         });
         if !failed.is_empty() {
-            let about: Vec<_> = [InBin::Gone, InBin::Taken, InBin::Away, InBin::Other]
+            let about: Vec<_> = [InBin::Torn, InBin::Gone, InBin::Taken, InBin::Away, InBin::Other]
                 .into_iter()
                 .filter_map(|kind| {
                     let names = failed.iter().filter(|(_, f)| *f == kind).map(|(b, _)| b.name.as_str());
@@ -1239,8 +1239,10 @@ impl State {
                     let (dir, old) = (self.kept.with(|k| k.paths.thumbs()), book.clone());
                     let (job, registered) = (job.clone(), registered.clone());
                     let went = blocking(move || {
+                        let places = ready.places();
                         let path = ready.finish(&job)?;
-                        let left = trash::plan(&path, &registered);
+                        // Nothing else that is there by now goes back with it.
+                        let left = trash::plan(&path, &registered).of(&places);
                         let new = Item { path, ..old.clone() };
                         // Its cover is still good, under another name.
                         let (was, is) = (thumbs::file(&dir, &old), thumbs::file(&dir, &new));

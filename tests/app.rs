@@ -1934,6 +1934,53 @@ fn the_window_stays_to_tell_of_a_deletion_that_failed() -> Test {
     assert!(library.path().join("使用中.zip").exists());
     Ok(())
 }
+/// A folder that stays for its notes, so its pictures go one by one, with the
+/// second in use.
+fn half_in_use() -> (tempfile::TempDir, std::fs::File, nsh_app_image_viewer_nsh::data::trash::Plan) {
+    use std::os::windows::fs::OpenOptionsExt;
+    bin();
+    let dir = tempfile::tempdir().unwrap();
+    // Of names no other test has in the bin.
+    let own = dir.path().file_name().unwrap().to_string_lossy().into_owned();
+    let names = [format!("{own}1.jpg"), format!("{own}2.jpg"), "メモ.txt".into()];
+    names.iter().for_each(|n| std::fs::write(dir.path().join(n), n).unwrap());
+    let plan = nsh_app_image_viewer_nsh::data::trash::plan(dir.path(), &[]);
+    assert!(plan.keeps_folder && plan.files[1].ends_with(&names[1]));
+    let held = std::fs::OpenOptions::new().read(true).share_mode(1).open(&plan.files[1]).unwrap();
+    (dir, held, plan)
+}
+#[test]
+fn a_book_that_goes_only_in_part_comes_back() {
+    use nsh_app_image_viewer_nsh::data::trash::{Failure, recycle};
+    let (_dir, held, plan) = half_in_use();
+    let files = plan.files.clone();
+    assert_eq!(recycle(vec![plan.clone()]), [Err(Failure::Other)]);
+    assert!(files.iter().all(|f| f.exists()));
+    assert!(!bin().join(files[0].file_name().unwrap()).exists());
+    drop(held);
+    assert!(recycle(vec![plan])[0].as_ref().is_ok_and(|b| b.can_restore()));
+}
+#[test]
+fn a_book_that_stays_in_the_bin_in_part_is_told_of() {
+    use nsh_app_image_viewer_nsh::data::trash::{Failure, recycle};
+    let (_dir, _held, plan) = half_in_use();
+    let first = plan.files[0].clone();
+    // Another takes the name of the first as soon as that is gone.
+    let taker = std::thread::spawn({
+        let first = first.clone();
+        move || {
+            let end = std::time::Instant::now() + Duration::from_secs(10);
+            while first.exists() && std::time::Instant::now() < end {
+                std::thread::sleep(Duration::from_millis(5))
+            }
+            std::fs::write(first, "another").unwrap()
+        }
+    });
+    assert_eq!(recycle(vec![plan]), [Err(Failure::Torn)]);
+    taker.join().unwrap();
+    assert_eq!(std::fs::read(&first).unwrap(), b"another");
+    assert!(bin().join(first.file_name().unwrap()).exists());
+}
 /// Its tab comes back among the others, at its page.
 #[test]
 fn a_book_that_could_not_be_deleted_is_read_on_where_it_was() -> Test {
