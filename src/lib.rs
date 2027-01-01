@@ -290,7 +290,7 @@ fn content(s: State) -> impl IntoElement {
         })
         // First for the keyboard and a screen reader, as it is on the screen,
         // though it lies over the books.
-        .child(reader::keyed_bar(s, Edge::Top, strip(s)).z_index(1))
+        .child(reader::keyed_bar(s, Edge::Top, move || strip(s).z_index(1)))
         .child(
             view()
                 .absolute()

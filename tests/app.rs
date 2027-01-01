@@ -1339,9 +1339,13 @@ fn the_keyboard_brings_the_bars_of_the_full_screen_back() -> Test {
     let settle = Duration::from_millis(300);
     app.press_key("tab")?;
     app.wait_for("label:全画面を終了")?;
+    // What the focus is on says more, but not once its bar is away.
+    let tip = "次の本（N）";
+    app.wait_for(tip)?;
     app.press_key("escape")?;
     app.wait(settle)?;
     assert!(!app.screen().matches("label:全画面を終了")?);
+    assert!(!app.screen().matches(tip)?);
     in_full_screen(&mut app)?;
     // Tab has them back, from where the focus was.
     app.press_key("tab")?;
@@ -1352,6 +1356,32 @@ fn the_keyboard_brings_the_bars_of_the_full_screen_back() -> Test {
     in_full_screen(&mut app)?;
     app.press_key("escape")?;
     app.wait_for("label:全画面")
+}
+#[test]
+fn no_tip_stays_behind_a_bar_of_the_full_screen() -> Test {
+    let library = library();
+    let mut app = shelf_in(start_on(Os::Linux), library.path(), "label:本 10")?;
+    open(&mut app, "label:本 2")?;
+    app.wait_for("1 / 9")?;
+    app.wait(Duration::from_millis(1100))?;
+    app.press_key("f")?;
+    in_full_screen(&mut app)?;
+    // A tab is made as a row, and the button when there is a full screen.
+    let tab = format!("本 2\n{}", library.path().join("sub").display());
+    for tip in [&*tab, "全画面を終了（F / F11）"] {
+        let mut stops = 0;
+        while !app.screen().matches(tip)? {
+            stops += 1;
+            assert!(stops < 30, "no stop of Tab shows {tip:?}");
+            app.press_key("tab")?;
+            app.wait(Duration::from_millis(100))?;
+        }
+        app.press_key("escape")?;
+        app.wait(Duration::from_millis(300))?;
+        in_full_screen(&mut app)?;
+        assert!(!app.screen().matches(tip)?, "{tip:?} stays");
+    }
+    Ok(())
 }
 #[test]
 fn starting_the_app_again_brings_its_window_forward() -> Test {

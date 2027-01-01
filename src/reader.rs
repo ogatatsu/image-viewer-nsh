@@ -650,17 +650,21 @@ pub fn book_view(state: State, tab: Tab) -> View {
                 .bottom(below),
         )
         .child(
-            keyed_bar(state, Edge::Bottom, controls(r))
-                // Nothing to turn in a book that did not open.
-                .style_when(move || r.sizes.with(|s| s.is_empty()), |s| s.hidden())
-                .absolute()
-                .left(px(0.))
-                .right(px(0.))
-                .bottom(px(0.))
-                .translate_y(move || px(if state.bar_out(Edge::Bottom) { 0. } else { size::BAR }))
-                .transition_transform()
-                .duration(ui::motion(ui::MEDIUM))
-                .ease_out(),
+            keyed_bar(state, Edge::Bottom, move || {
+                controls(r)
+                    // Nothing to turn in a book that did not open.
+                    .style_when(move || r.sizes.with(|s| s.is_empty()), |s| s.hidden())
+                    .absolute()
+                    .left(px(0.))
+                    .right(px(0.))
+                    .bottom(px(0.))
+                    .translate_y(move || {
+                        px(if state.bar_out(Edge::Bottom) { 0. } else { size::BAR })
+                    })
+                    .transition_transform()
+                    .duration(ui::motion(ui::MEDIUM))
+                    .ease_out()
+            }),
         )
         .child(dynamic(move || r.offered.get().map(|way| offer(r, way))))
 }
@@ -1077,7 +1081,14 @@ pub fn full_button(state: State) -> impl IntoElement {
 /// A bar that full screen puts away, but not while the keyboard is in it. A
 /// press there gives it the focus too, and does not hold it: the pointer has
 /// the bar out by then.
-pub fn keyed_bar(state: State, edge: Edge, bar: View) -> View {
+pub fn keyed_bar(
+    state: State,
+    edge: Edge,
+    bar: impl Fn() -> View + 'static,
+) -> impl IntoElement {
+    ui::while_out(move || state.bar_out(edge), move || keyed(state, edge, bar()))
+}
+fn keyed(state: State, edge: Edge, bar: View) -> View {
     let handle = element_ref();
     let hold = move || {
         if untracked(|| state.full() && state.peek.get() != Some(edge)) {

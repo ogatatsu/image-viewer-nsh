@@ -256,8 +256,25 @@ pub fn heading(label: impl IntoReactive<SharedString>) -> Text {
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(|| theme().foreground)
 }
+/// Whether what is made under it is out of sight, as a bar that slid away.
+#[derive(Clone)]
+struct Away(Rc<dyn Fn() -> bool>);
+/// Makes something that goes out of sight with the focus still in it: its tips
+/// do not stay behind. A region of its own, as rows and what is there at times
+/// are made after `make` returns, and look for `Away` then.
+pub fn while_out<E: IntoElement + 'static>(
+    out: impl Fn() -> bool + 'static,
+    make: impl Fn() -> E + 'static,
+) -> impl IntoElement {
+    let away = Away(Rc::new(move || !out()));
+    dynamic(move || {
+        provide_context(away.clone());
+        untracked(&make)
+    })
+}
 pub fn tip(label: impl Fn() -> SharedString + 'static) -> impl nsh_core::element::IntoTooltip {
-    nsh_base::tooltip().child(
+    let away = use_context::<Away>();
+    nsh_base::tooltip().disabled(move || away.as_ref().is_some_and(|a| a.0())).child(
         surface(view())
             .max_w(px(TOOLTIP))
             .px_2()
