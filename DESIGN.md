@@ -186,6 +186,8 @@ of the keyboard in use. No shortcut runs while the dialog is open.
 - Going to another book: at once, with the spinner of opening a book if it takes long.
 - Selected segment: the raised option fades over 120 ms.
 - Covers: fade in over 180 ms once made; instant under reduced motion.
+- The shelf: a slow wheel moves it notch by notch, a fast one farther, and it
+  coasts on (NSH's `wheel_momentum`). Plain notches under reduced motion.
 - Choosing books: the marks and the line around a chosen cover fade over
   120 ms. The toolbar swaps at once: it is another set of commands.
 - The badge of an open book: comes and goes at once, as an answer to the click that

@@ -539,6 +539,8 @@ fn books(h: Shelf, room: Memo<f32>) -> View {
             .content_padding(px(size::INSET))
             .column_gap(px(size::CELL_GAP))
             .row_gap(px(size::CELL_GAP))
+            // The one place that gets long: a fast wheel goes far.
+            .wheel_momentum(true)
             .on_viewable_items_change(move |v: &ViewableItems| {
                 if let Some(range) = v.viewable {
                     visible.set(range)
