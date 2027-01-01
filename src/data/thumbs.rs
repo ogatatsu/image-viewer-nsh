@@ -23,6 +23,10 @@ struct State {
     /// What the shelf shows now, the first first.
     visible: VecDeque<Request>,
     rest: VecDeque<Request>,
+    /// What `rest` is to be, once those there already are told from it.
+    unsorted: Option<Vec<Request>>,
+    /// Counts the times `rest` was asked for anew.
+    fills: u64,
     running: HashSet<Request>,
 }
 #[derive(Default)]
@@ -76,13 +80,36 @@ impl Thumbs {
     }
     /// The other books to make thumbnails for when nothing in view waits.
     pub fn fill(&self, rest: Vec<Request>) {
-        self.0.state.lock().unwrap().rest = rest.into();
+        let mut state = self.0.state.lock().unwrap();
+        state.rest.clear();
+        state.unsorted = Some(rest);
+        state.fills += 1;
+        drop(state);
         self.0.work.notify_all();
     }
 }
 
 fn run(pool: &Pool, send: &async_channel::Sender<Done>, rest: bool) {
     let mut state = pool.state.lock().unwrap();
+    if rest
+        && state.visible.is_empty()
+        && let Some(all) = state.unsorted.take()
+    {
+        let fill = state.fills;
+        drop(state);
+        let (there, missing) = sort(all);
+        for request in there {
+            let _ = send.try_send((request.file, true));
+        }
+        let mut state = pool.state.lock().unwrap();
+        // Unless others were asked for meanwhile.
+        if state.fills == fill {
+            state.rest = missing.into();
+            drop(state);
+            pool.work.notify_all()
+        }
+        return;
+    }
     let next = match state.visible.pop_front() {
         None if rest => state.rest.pop_front(),
         next => next,
@@ -104,6 +131,14 @@ fn run(pool: &Pool, send: &async_channel::Sender<Done>, rest: bool) {
     pool.state.lock().unwrap().running.remove(&request);
     let _ = send.try_send((request.file, made));
 }
+/// Those whose thumbnails are there, and the others. Reads the directory once:
+/// to ask for each file takes a hundred times as long.
+fn sort(all: Vec<Request>) -> (Vec<Request>, Vec<Request>) {
+    let dirs: HashSet<_> = all.iter().filter_map(|r| r.file.parent()).collect();
+    let files = dirs.into_iter().filter_map(|d| std::fs::read_dir(d).ok()).flatten().flatten();
+    let there: HashSet<_> = files.map(|f| f.path()).collect();
+    all.into_iter().partition(|r| there.contains(&r.file))
+}
 fn make(request: &Request) -> Result<(), String> {
     let bytes = archive::cover(&request.book)?;
     let jpeg = picture::to_jpeg(&picture::decode_within(&bytes, BOUNDS)?, QUALITY)?;
@@ -115,6 +150,18 @@ mod tests {
     use super::*;
     fn item(book: &Path, modified: u64) -> Item {
         Item { path: book.into(), name: "".into(), modified, size: 2, cover: 0 }
+    }
+    #[test]
+    fn those_there_are_told_from_those_to_make() {
+        let dir = tempfile::tempdir().unwrap();
+        let request = |name: &str, folder: &str| Request {
+            book: name.into(),
+            file: dir.path().join(folder).join(name),
+        };
+        std::fs::write(dir.path().join("a.jpg"), "x").unwrap();
+        let (here, other, gone) = (request("a.jpg", ""), request("b.jpg", ""), request("a.jpg", "no"));
+        let (there, missing) = sort(vec![other.clone(), here.clone(), gone.clone()]);
+        assert_eq!((there, missing), (vec![here], vec![other, gone]));
     }
     #[test]
     fn makes_the_file_and_reports_broken_books() {

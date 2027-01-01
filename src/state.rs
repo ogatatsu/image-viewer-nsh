@@ -808,6 +808,8 @@ impl State {
             if no_settings {
                 items.extend(old.into_iter().filter(|i| seen.insert(i.path.clone())))
             }
+            // The shelves need not sort them anew each time.
+            items.sort_by(library::by_name);
             let _ = send.try_send(Scan { number, items, missing });
         });
     }

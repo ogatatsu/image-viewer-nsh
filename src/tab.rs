@@ -1,7 +1,6 @@
 //! A shelf tab: which books it lists, and those chosen in it. Every shelf has
 //! its own; the books themselves and what is remembered are in [`State`].
 use crate::data::library::{self, Item};
-use crate::data::natural;
 use crate::data::store::Sort;
 use crate::state::{Place, State};
 use nsh_core::element::Stored;
@@ -40,6 +39,9 @@ pub struct Shelf {
     pub chosen: Signal<HashSet<PathBuf>>,
     /// Where a range of chosen books starts.
     start: Signal<Option<PathBuf>>,
+    /// The books it shows, listed once for all that read them. Its view's: a
+    /// memo runs whenever the books change, for a tab that was closed too.
+    listed: Stored<Option<Memo<Rc<Vec<Item>>>>>,
 }
 impl PartialEq for Shelf {
     fn eq(&self, other: &Self) -> bool {
@@ -68,6 +70,7 @@ impl Shelf {
             choosing: signal(false),
             chosen: signal_with(HashSet::new(), SignalEquals::Never),
             start: signal(None),
+            listed: stored(None),
         })
     }
     /// Whether the window shows it.
@@ -102,8 +105,23 @@ impl Shelf {
         self.sort.set(sort);
         self.state.set(|s| s.sort = sort)
     }
+    /// Keeps the list of its books for as long as its view is there, which
+    /// calls this before anything reads them.
+    pub fn keep_listed(self) {
+        let listed = computed(move || self.list());
+        self.listed.replace(Some(listed));
+        cleanup(move || {
+            self.listed.with(|l| l.take_if(|l| *l == listed));
+        })
+    }
     /// The books it shows, in its order.
     pub fn shown(self) -> Rc<Vec<Item>> {
+        match self.listed.get() {
+            Some(listed) => listed.get(),
+            None => self.list(),
+        }
+    }
+    fn list(self) -> Rc<Vec<Item>> {
         let s = self.state;
         let place = self.place.get();
         let query = self.query.get().to_lowercase();
@@ -118,9 +136,8 @@ impl Shelf {
             })
             .cloned()
             .collect();
-        shown.sort_by(|a, b| {
-            natural::compare(&a.name, &b.name).then_with(|| a.path.cmp(&b.path))
-        });
+        // A scan gives them in this order: that leaves next to nothing to do.
+        shown.sort_by(library::by_name);
         match self.sort.get() {
             Sort::Name => {}
             Sort::Updated => shown.sort_by_key(|i| std::cmp::Reverse(i.modified)),

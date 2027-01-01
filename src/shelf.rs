@@ -15,6 +15,7 @@ use std::time::Duration;
 
 pub fn shelf(h: Shelf) -> View {
     let s = h.state;
+    h.keep_listed();
     /// Narrower, the covers need all of it.
     const ROOM: f32 = 560.;
     /// Narrower, the bar has only the icons of some buttons.

@@ -19,6 +19,11 @@ pub struct Item {
     pub cover: u64,
 }
 
+/// The order of books by their names.
+pub fn by_name(a: &Item, b: &Item) -> std::cmp::Ordering {
+    natural::compare(&a.name, &b.name).then_with(|| a.path.cmp(&b.path))
+}
+
 /// What a scan found.
 #[derive(Debug, Default)]
 pub struct Found {
@@ -82,9 +87,12 @@ fn look(dir: &Path, left: &mut Vec<PathBuf>, out: &mut Found) {
             if !archive::is_book(&path) {
                 continue;
             }
-            match item(&path, 0) {
-                Some(item) => out.items.push(item),
-                None => out.unread.push(path),
+            // The folder says it all, without opening each file: of a link
+            // only what the link itself is.
+            let meta = if kind.is_symlink() { std::fs::metadata(&path) } else { entry.metadata() };
+            match meta {
+                Ok(meta) => out.items.push(item(&path, &meta, 0)),
+                Err(_) => out.unread.push(path),
             }
         } else {
             let name = entry.file_name().to_string_lossy().into_owned();
@@ -98,9 +106,9 @@ fn look(dir: &Path, left: &mut Vec<PathBuf>, out: &mut Found) {
         // Its first picture may be among those not seen.
         out.unread.push(dir.into())
     } else if let Some((name, entry)) = first {
-        match item(dir, stamp(&name, &entry)) {
-            Some(item) => out.items.push(item),
-            None => out.unread.push(dir.into()),
+        match std::fs::metadata(dir) {
+            Ok(meta) => out.items.push(item(dir, &meta, stamp(&name, &entry))),
+            Err(_) => out.unread.push(dir.into()),
         }
     }
 }
@@ -145,9 +153,8 @@ fn stamp(name: &str, entry: &std::fs::DirEntry) -> u64 {
     let nanos = modified.map_or(0, |d| d.as_nanos());
     super::thumbs::hash(&format!("{name}|{}|{nanos}", meta.len())) as u64
 }
-fn item(path: &Path, cover: u64) -> Option<Item> {
-    let meta = std::fs::metadata(path).ok()?;
-    Some(Item {
+fn item(path: &Path, meta: &std::fs::Metadata, cover: u64) -> Item {
+    Item {
         path: path.into(),
         name: name(path),
         modified: meta
@@ -157,7 +164,7 @@ fn item(path: &Path, cover: u64) -> Option<Item> {
             .map_or(0, |d| d.as_secs()),
         size: if meta.is_dir() { 0 } else { meta.len() },
         cover,
-    })
+    }
 }
 /// A book's title: its file name without the archive's extension.
 pub fn name(path: &Path) -> String {
@@ -205,6 +212,17 @@ mod tests {
         let found = scan(dir.path()).unwrap();
         assert_eq!(found.items.iter().map(|i| &*i.name).collect::<Vec<_>>(), ["本"]);
         assert_eq!(found.unread, Vec::<PathBuf>::new());
+    }
+    #[test]
+    fn a_scan_knows_a_file_as_the_file_itself_does() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.zip");
+        std::fs::write(&path, "12345").unwrap();
+        let time = UNIX_EPOCH + Duration::from_secs(1_000_000_000);
+        std::fs::File::options().write(true).open(&path).unwrap().set_modified(time).unwrap();
+        let found = scan(dir.path()).unwrap().items;
+        assert_eq!(found, [item(&path, &std::fs::metadata(&path).unwrap(), 0)]);
+        assert_eq!((found[0].size, found[0].modified), (5, 1_000_000_000));
     }
     #[test]
     fn the_books_beside_one_are_those_of_its_folder() {
