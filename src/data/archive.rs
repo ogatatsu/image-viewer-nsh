@@ -120,14 +120,16 @@ impl Seek for SharedFile {
 
 type Zip = zip::ZipArchive<SharedFile>;
 
+/// From where in the spool a page is, and its length; or why it is not there.
+type Unpacked = Result<(u64, usize), String>;
 /// The pages of a compressed stream that only reads from its start (solid
 /// RAR, 7z): one thread unpacks them in stream order into a file of the
 /// cache, and readers wait for the page they want. Windows deletes the file
 /// as it is closed, so also with the app, however that ends.
 struct Spool {
     file: File,
-    /// Where each page is in the file, once it is: from where, and its length.
-    state: Mutex<Vec<Option<Result<(u64, usize), String>>>>,
+    /// Where each page is in the file, once it is.
+    state: Mutex<Vec<Option<Unpacked>>>,
     ready: Condvar,
     closed: AtomicBool,
 }

@@ -63,7 +63,7 @@ pub struct Ends {
 enum Closed {
     /// `at` is the picture it showed.
     Book { tab: Tab, place: usize },
-    Shelf { shelf: Shelf, place: usize },
+    Shelf { shelf: Box<Shelf>, place: usize },
 }
 /// How many closed tabs can come back.
 const CLOSED: usize = 50;
@@ -493,7 +493,7 @@ impl State {
                 paths,
                 unread,
                 broken,
-                loader: Loader::new(),
+                loader: Loader::start(),
                 thumbs: Thumbs::new(covers_in),
                 readers: HashMap::new(),
                 seen: vec![],
@@ -1632,7 +1632,7 @@ impl State {
         let mut all = self.shelves.get_untracked();
         self.closed.with_untracked(|c| {
             all.extend(c.iter().filter_map(|c| match c {
-                Closed::Shelf { shelf, .. } => Some(*shelf),
+                Closed::Shelf { shelf, .. } => Some(**shelf),
                 Closed::Book { .. } => None,
             }))
         });
@@ -1668,7 +1668,7 @@ impl State {
                 self.shelf.set(next.id)
             }
             self.shelves.update(|s| s.retain(|s| s.id != id));
-            self.keep_closed(Closed::Shelf { shelf: shelves[i], place: i })
+            self.keep_closed(Closed::Shelf { shelf: Box::new(shelves[i]), place: i })
         })
     }
 
@@ -1701,7 +1701,7 @@ impl State {
                     self.put_back(tab, place, true)
                 }
                 Closed::Shelf { shelf, place } => {
-                    self.shelves.update(|s| s.insert(place.min(s.len()), shelf));
+                    self.shelves.update(|s| s.insert(place.min(s.len()), *shelf));
                     self.show_shelf(shelf.id)
                 }
             }

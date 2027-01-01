@@ -16,6 +16,10 @@ publish = false
 # Its examples open archives that are not kept here.
 doctest = false
 
+# Kept as it was published, but for the fix.
+[lints.clippy]
+all = "allow"
+
 [dependencies]
 regex = "1"
 bitflags = "2"

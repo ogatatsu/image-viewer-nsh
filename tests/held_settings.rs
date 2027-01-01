@@ -33,8 +33,7 @@ fn settings_that_could_not_be_read_are_not_written_over() -> Result<(), String> 
     // SAFETY: the only test of this process, before the app has threads.
     unsafe { std::env::set_var("IMAGE_VIEWER_DATA", dir.path()) };
     let held = std::fs::OpenOptions::new().read(true).share_mode(0).open(&path).unwrap();
-    let mut environment = Environment::default();
-    environment.os = Os::Windows;
+    let environment = Environment { os: Os::Windows, ..Environment::default() };
     let mut app = Headless::start(EngineConfig {
         environment,
         viewport: Size { width: Points(1200.), height: Points(800.) },

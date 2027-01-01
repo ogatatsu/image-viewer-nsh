@@ -29,8 +29,7 @@ fn what_could_not_be_saved_is_told_and_saved_later() -> Result<(), String> {
     store::save(&path, &Settings { folders: vec![books.path().into()], ..Default::default() });
     // SAFETY: the only test of this process, before the app has threads.
     unsafe { std::env::set_var("IMAGE_VIEWER_DATA", dir.path()) };
-    let mut environment = Environment::default();
-    environment.os = Os::Windows;
+    let environment = Environment { os: Os::Windows, ..Environment::default() };
     let mut app = Headless::start(EngineConfig {
         environment,
         viewport: Size { width: Points(1200.), height: Points(800.) },

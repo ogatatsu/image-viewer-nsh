@@ -31,8 +31,7 @@ fn write_books(dir: &Path, books: &[&str]) {
 /// The app, with the second of the three books in 甲 on its way to 乙.
 fn on_their_way(dir: &Path) -> Result<Headless, String> {
     AS_COPY.get_or_init(|| Duration::from_millis(150));
-    let mut environment = Environment::default();
-    environment.os = Os::Windows;
+    let environment = Environment { os: Os::Windows, ..Environment::default() };
     let mut app = Headless::start(EngineConfig {
         environment,
         viewport: Size { width: Points(1200.), height: Points(800.) },

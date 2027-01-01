@@ -551,7 +551,7 @@ pub fn place_row(
         .active(|s| s.bg(pressed_bg))
         .disabled_style(|s| s.opacity(0.5))
         // After a press of a key or a click: Enter takes the one with it.
-        .focus(|s| ring(s))
+        .focus(ring)
         .on_press(press)
         .child(quiet_icon(Glyph::Folder))
         .child(

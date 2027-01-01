@@ -48,7 +48,8 @@ struct Pool {
 pub struct Loader(Arc<Pool>);
 
 impl Loader {
-    pub fn new() -> Self {
+    /// A pool with its threads running.
+    pub fn start() -> Self {
         let pool = Arc::new(Pool::default());
         // The rest is the UI's, the renderer's and the unpacking's.
         let threads = std::thread::available_parallelism().map_or(4, |n| n.get() / 2).clamp(2, 8);
@@ -390,7 +391,7 @@ mod tests {
             }
         };
         assert_eq!(sizes, [Some((70, 100)), Some((140, 100)), Some((0, 0))]);
-        let loader = Loader::new();
+        let loader = Loader::start();
         let want = |page| Want { page, width: 35, height: 50 };
         loader.want(1, &book, vec![want(0), want(1), want(2)], &send);
         let mut ok = [None; 3];

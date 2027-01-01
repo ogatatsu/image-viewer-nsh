@@ -32,8 +32,7 @@ fn start() -> Headless {
     start_on(Os::Windows)
 }
 fn start_on(os: Os) -> Headless {
-    let mut environment = Environment::default();
-    environment.os = os;
+    let environment = Environment { os, ..Environment::default() };
     Headless::start(EngineConfig {
         environment,
         viewport: Size { width: Points(1200.), height: Points(800.) },
@@ -652,7 +651,7 @@ fn the_keys_leave_the_last_row_of_a_big_shelf() -> Test {
     let still = |app: &mut Headless| app.wait(Duration::from_millis(400));
     let top = |app: &Headless, i: usize| -> Option<f32> {
         let cover = app.screen().layout(&format!("id:shelf >> label:第{i:04}巻")).ok()??;
-        (!cover.clipped).then(|| cover.bounds.origin.y.0)
+        (!cover.clipped).then_some(cover.bounds.origin.y.0)
     };
     app.press("label:第0001巻")?;
     still(&mut app)?;
@@ -1687,7 +1686,7 @@ fn a_shelf_is_where_it_was_scrolled_to_when_its_tab_comes_back() -> Test {
     let still = |app: &mut Headless| app.wait(Duration::from_millis(400));
     let top = |app: &Headless, i: usize| -> Option<f32> {
         let cover = app.screen().layout(&format!("id:shelf >> label:第{i:02}巻")).ok()??;
-        (!cover.clipped).then(|| cover.bounds.origin.y.0)
+        (!cover.clipped).then_some(cover.bounds.origin.y.0)
     };
     // A book beside it, and the focus back on the first.
     app.right_click("label:第02巻")?;
@@ -1740,7 +1739,7 @@ fn a_shelf_stays_where_it_was_scrolled_to_under_the_shortcuts() -> Test {
     let tops = |app: &Headless| -> Vec<Option<f32>> {
         let top = |i| {
             let cover = app.screen().layout(&format!("id:shelf >> label:第{i:02}巻")).ok()??;
-            (!cover.clipped).then(|| cover.bounds.origin.y.0)
+            (!cover.clipped).then_some(cover.bounds.origin.y.0)
         };
         (1..=60).map(top).collect()
     };
@@ -1803,8 +1802,7 @@ fn one_arrow_gives_the_focus_to_a_book_far_out_of_view() -> Test {
 fn full_screen_ends_with_the_window_as_it_was() -> Test {
     let library = library();
     for was in ["normal", "maximized"] {
-        let mut environment = Environment::default();
-        environment.os = Os::Linux;
+        let environment = Environment { os: Os::Linux, ..Environment::default() };
         // How the last run left the window.
         let place = format!(
             r#"{{"mode":"{was}","bounds":{{"origin":{{"x":50,"y":50}},"size":{{"width":1200,"height":800}}}}}}"#

@@ -198,7 +198,7 @@ fn to_rgba(raw: Raw) -> Pixels {
         fir::PixelType::U8 => raw.data.iter().flat_map(|v| [*v, *v, *v, 255]).collect(),
         fir::PixelType::U8x3 => {
             let mut out = vec![255; raw.data.len() / 3 * 4];
-            for (o, i) in out.chunks_exact_mut(4).zip(raw.data.chunks_exact(3)) {
+            for (o, i) in out.as_chunks_mut::<4>().0.iter_mut().zip(raw.data.as_chunks::<3>().0) {
                 o[..3].copy_from_slice(i);
             }
             out
@@ -210,7 +210,7 @@ fn to_rgba(raw: Raw) -> Pixels {
 
 /// Black lines on nothing would be lost on a dark window.
 fn on_paper(rgba: &mut [u8]) {
-    for pixel in rgba.chunks_exact_mut(4).filter(|p| p[3] < 255) {
+    for pixel in rgba.as_chunks_mut::<4>().0.iter_mut().filter(|p| p[3] < 255) {
         let alpha = pixel[3] as u32;
         for v in &mut pixel[..3] {
             *v = ((*v as u32 * alpha + 255 * (255 - alpha)) / 255) as u8
@@ -341,7 +341,7 @@ mod wic {
 pub fn to_jpeg(p: &Pixels, quality: u8) -> Result<Vec<u8>, String> {
     let mut data = p.data.clone();
     on_paper(&mut data);
-    let rgb: Vec<u8> = data.chunks_exact(4).flat_map(|c| [c[0], c[1], c[2]]).collect();
+    let rgb: Vec<u8> = data.as_chunks::<4>().0.iter().flat_map(|c| [c[0], c[1], c[2]]).collect();
     let mut out = vec![];
     image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, quality)
         .encode(&rgb, p.width, p.height, image::ExtendedColorType::Rgb8)
