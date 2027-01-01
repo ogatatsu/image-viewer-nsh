@@ -55,7 +55,9 @@ pub(super) fn part(name: &str) -> Option<(&str, &str)> {
 }
 /// Where a RAR says it is in a split one. Names alone do not tell.
 pub(super) fn volume(path: &Path) -> Option<unrar::VolumeInfo> {
-    unrar::Archive::new(path).open_for_listing().ok().map(|a| a.volume_info())
+    // One that panics on a broken archive must not end a scan of the others.
+    let look = || unrar::Archive::new(path).open_for_listing().ok().map(|a| a.volume_info());
+    std::panic::catch_unwind(look).ok().flatten()
 }
 
 /// A file read at positions of their own by several threads at once.

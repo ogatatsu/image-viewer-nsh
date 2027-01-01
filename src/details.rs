@@ -38,7 +38,8 @@ pub fn details(h: Shelf) -> View {
             }
             let found = blocking(move || archive::facts(&item.path)).await;
             if turn.get_untracked() == mine {
-                facts.set(found.ok())
+                // What reads an archive's index may panic on a broken one.
+                facts.set(Some(found.unwrap_or_else(|_| Err("broken archive".into()))))
             }
         });
     });
@@ -150,7 +151,8 @@ pub fn details(h: Shelf) -> View {
 fn together(books: Memo<Vec<Item>>) -> View {
     /// The names listed; a shelf may have thousands.
     const NAMES: usize = 20;
-    let total = signal(None::<u64>);
+    // Not known yet, or not to be told.
+    let total = signal(None::<Option<u64>>);
     let turn = signal(0u64);
     effect(move || {
         let books = books.get();
@@ -166,7 +168,7 @@ fn together(books: Memo<Vec<Item>>) -> View {
             }
             let sum = blocking(move || books.iter().map(|b| archive::bytes(&b.path)).sum()).await;
             if turn.get_untracked() == mine {
-                total.set(sum.ok())
+                total.set(Some(sum.ok()))
             }
         });
     });
@@ -175,7 +177,8 @@ fn together(books: Memo<Vec<Item>>) -> View {
         .child(ui::heading(move || SharedString::from(format!("選んだ{}冊", books.with(|b| b.len())))))
         .child(ui::fact("合計サイズ", move || match total.get() {
             None => "…".into(),
-            Some(n) => clock::bytes(n).into(),
+            Some(None) => "読み取れません".into(),
+            Some(Some(n)) => clock::bytes(n).into(),
         }))
         .child(ui::fact("タイトル", move || {
             books.with(|b| state::listed(b.iter().map(|b| b.name.as_str()), NAMES)).into()

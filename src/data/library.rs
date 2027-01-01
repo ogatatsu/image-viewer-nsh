@@ -39,7 +39,18 @@ pub static SLOWLY: OnceLock<(Duration, AtomicUsize)> = OnceLock::new();
 
 /// Every archive under `root`, and every folder that holds pictures itself.
 /// `None` when the folder cannot be read (a drive that is not connected).
+/// One that panics halfway says so too, as of a folder that is there but could
+/// not be read: who waits for it is told, and the books known stay.
 pub fn scan(root: &Path) -> Option<Found> {
+    guarded(root, || walk(root))
+}
+fn guarded(root: &Path, work: impl FnOnce() -> Option<Found>) -> Option<Found> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)).unwrap_or_else(|_| {
+        log::warn!("the scan of {} panicked", root.display());
+        Some(Found { items: vec![], unread: vec![root.to_owned()] })
+    })
+}
+fn walk(root: &Path) -> Option<Found> {
     if let Some((rest, begun)) = SLOWLY.get() {
         begun.fetch_add(1, Ordering::Relaxed);
         std::thread::sleep(*rest)
@@ -194,6 +205,12 @@ mod tests {
         assert_eq!(names, ["a", "v2", "第1巻"]);
         assert!(scan(dir.path()).unwrap().unread.is_empty());
         assert!(scan(&dir.path().join("gone")).is_none());
+    }
+    #[test]
+    fn a_scan_that_panics_leaves_the_books_known() {
+        let root = Path::new("D:\\漫画");
+        let found = guarded(root, || panic!("a broken archive")).unwrap();
+        assert_eq!((found.items, found.unread), (vec![], vec![root.to_owned()]));
     }
     #[test]
     fn books_are_found_at_any_depth_but_not_through_links() {

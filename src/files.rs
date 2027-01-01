@@ -332,9 +332,16 @@ pub fn history(s: State) -> impl IntoElement {
                 .close_on_escape(true)
                 .show()
                 .await;
-            if answer.is_ok_and(|a| a.action.as_deref() == Some("clear")) {
-                s.clear_log().await
+            if !answer.is_ok_and(|a| a.action.as_deref() == Some("clear")) || s.clear_log().await {
+                return;
             }
+            let _ = nsh_base::alert_dialog()
+                .title("履歴を消せませんでした")
+                .description("ほかのアプリが履歴のファイルを使っている可能性があります。しばらくしてから、もう一度お試しください。")
+                .cancel("ok", "閉じる")
+                .close_on_escape(true)
+                .show()
+                .await;
         });
     };
     let rows = move || {

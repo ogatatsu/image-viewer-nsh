@@ -951,6 +951,28 @@ impl State {
             let _ = k.deletes.try_send((books, from));
         })
     }
+    /// The same for an open one, by its path.
+    pub fn delete_at(self, path: &Path) {
+        self.delete(vec![self.book_at(path)], None)
+    }
+    /// A book of the shelf by its path as it was opened, with all that is known
+    /// of it: taken back, it is on the shelf again as it was.
+    fn shelved(self, path: &Path) -> Option<Item> {
+        untracked(|| {
+            let path = self.on_shelf(path)?;
+            self.items.with(|items| items.iter().find(|i| i.path == path).cloned())
+        })
+    }
+    /// The same, or of one that is not there its name alone.
+    fn book_at(self, path: &Path) -> Item {
+        self.shelved(path).unwrap_or_else(|| Item {
+            path: path.into(),
+            name: library::name(path),
+            modified: 0,
+            size: 0,
+            cover: 0,
+        })
+    }
     async fn ask_and_delete(self, books: Vec<Item>, from: Option<u64>) {
         let registered = self.settings.with_untracked(|s| s.folders.clone());
         let paths: Vec<_> = books.iter().map(|b| b.path.clone()).collect();
@@ -1184,11 +1206,7 @@ impl State {
     }
     /// The same for one book of the shelf, by its path.
     pub fn pick_one(self, path: &Path) {
-        let item = untracked(|| {
-            let path = self.on_shelf(path)?;
-            self.items.with(|items| items.iter().find(|i| i.path == path).cloned())
-        });
-        self.pick(item.into_iter().collect(), None)
+        self.pick(self.shelved(path).into_iter().collect(), None)
     }
     /// Takes the books being asked about to a registered folder.
     pub fn move_to(self, folder: &Path) {
@@ -1208,17 +1226,7 @@ impl State {
     }
     /// The same for an open one, by its path.
     pub fn rename_at(self, path: &Path) {
-        let item = untracked(|| {
-            let path = self.on_shelf(path)?;
-            self.items.with(|items| items.iter().find(|i| i.path == path).cloned())
-        });
-        self.rename(item.unwrap_or_else(|| Item {
-            path: path.into(),
-            name: library::name(path),
-            modified: 0,
-            size: 0,
-            cover: 0,
-        }))
+        self.rename(self.book_at(path))
     }
     /// Why the book being asked about cannot have that name, if so.
     pub async fn why_not(self, book: &Path, name: &str) -> Option<&'static str> {
@@ -1568,14 +1576,20 @@ impl State {
         self.note_unsaved();
         self.logged.update(|n| *n += 1)
     }
-    /// Clears the history, with what is still to go into it.
-    pub async fn clear_log(self) {
+    /// Clears the history, with what is still to go into it. Says whether it
+    /// did: another program may hold the file.
+    pub async fn clear_log(self) -> bool {
         let (path, log) = self.kept.with(|k| (k.paths.history(), k.log.clone()));
-        if let Err(e) = blocking(move || log.clear(&path)).await.unwrap_or(Ok(())) {
-            log::warn!("history: {e}")
-        }
+        let done = match blocking(move || log.clear(&path)).await {
+            Ok(Ok(())) => true,
+            other => {
+                log::warn!("history: {other:?}");
+                false
+            }
+        };
         self.note_unsaved();
-        self.logged.update(|n| *n += 1)
+        self.logged.update(|n| *n += 1);
+        done
     }
     pub fn history_file(self) -> PathBuf {
         self.kept.with(|k| k.paths.history())

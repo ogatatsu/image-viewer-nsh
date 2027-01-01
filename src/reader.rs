@@ -2,7 +2,7 @@
 //!
 //! The spreads beside the one shown are mounted under it with their pictures
 //! loaded, so turning the page only changes which one is opaque.
-use crate::data::library::{self, Item};
+use crate::data::library;
 use crate::data::archive::Book;
 use crate::data::loader::{self, News, Want};
 use crate::data::spread::{Place, Size as PageSize, Spread, pair, place};
@@ -216,9 +216,7 @@ impl Reader {
     }
     /// Asks, and moves the book's file to the Recycle Bin.
     pub fn delete(self) {
-        let (path, name) = self.tab.with(|t| (t.path.clone(), t.name.clone()));
-        let path = self.shelved.get_untracked().unwrap_or(path);
-        self.state.delete(vec![Item { path, name, modified: 0, size: 0, cover: 0 }], None)
+        self.state.delete_at(&self.tab.with(|t| t.path.clone()))
     }
     pub fn rename(self) {
         self.state.rename_at(&self.tab.with(|t| t.path.clone()))
