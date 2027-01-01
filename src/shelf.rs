@@ -559,8 +559,9 @@ fn books(h: Shelf, room: Memo<f32>) -> View {
             }
         })
         // Not before the room is known: made in a single column and at once in
-        // another number, the list would lose a book (NSH 0.11.1 drops what is
-        // left to make after so many rounds, and never makes it again).
+        // another number, the list would lose a book (NSH 0.12.0 drops what is
+        // left to make after so many rounds, and never makes it again; mended in
+        // longbridge/nsh#9176, after that release).
         .child(
             when(move || count() > 0, move || when(move || room.get() > 0., move || dynamic(grid)))
                 .otherwise(move || nothing(h)),

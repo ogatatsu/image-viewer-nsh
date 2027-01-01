@@ -1332,21 +1332,24 @@ fn the_keyboard_brings_the_bars_of_the_full_screen_back() -> Test {
     // A window just opened does not stay in full screen.
     app.wait(Duration::from_millis(1100))?;
     app.press_key("f")?;
-    app.wait_for("label:全画面を終了")?;
-    // How far they slid is not in the layout: Escape tells. It puts away the
-    // bars the keyboard has out, and only then leaves full screen.
+    in_full_screen(&mut app)?;
+    app.wait_for_gone("label:全画面を終了", SOON)?;
+    // Escape puts away the bars the keyboard has out, and only then leaves full
+    // screen.
     let settle = Duration::from_millis(300);
     app.press_key("tab")?;
-    app.wait(settle)?;
+    app.wait_for("label:全画面を終了")?;
     app.press_key("escape")?;
     app.wait(settle)?;
-    assert!(app.screen().matches("label:全画面を終了")?);
+    assert!(!app.screen().matches("label:全画面を終了")?);
+    in_full_screen(&mut app)?;
     // Tab has them back, from where the focus was.
     app.press_key("tab")?;
-    app.wait(settle)?;
+    app.wait_for("label:全画面を終了")?;
     app.press_key("escape")?;
     app.wait(settle)?;
-    assert!(app.screen().matches("label:全画面を終了")?);
+    assert!(!app.screen().matches("label:全画面を終了")?);
+    in_full_screen(&mut app)?;
     app.press_key("escape")?;
     app.wait_for("label:全画面")
 }
@@ -1794,7 +1797,7 @@ fn full_screen_ends_with_the_window_as_it_was() -> Test {
         assert_eq!(mode(&mut app)?, was);
         for back in ["f", "escape"] {
             app.press_key("f")?;
-            app.wait_for("label:全画面を終了")?;
+            in_full_screen(&mut app)?;
             app.press_key(back)?;
             app.wait_for("label:全画面")?;
             assert_eq!(mode(&mut app)?, was);
@@ -2700,4 +2703,16 @@ fn a_book_from_outside_has_those_of_its_folder_beside_it() -> Test {
     app.wait_until("the folder", GONE, |s| s.enabled("label:前の本").unwrap_or(false))?;
     app.press_key("p")?;
     app.wait_for("1 / 3")
+}
+
+/// Waits for the window itself: in full screen the bars, and the button that
+/// ends it, slide out of sight.
+fn in_full_screen(app: &mut Headless) -> Test {
+    for _ in 0..50 {
+        if format!("{:?}", app.window_state("main")?.unwrap().mode) == "FullScreen" {
+            return Ok(());
+        }
+        app.wait(Duration::from_millis(100))?
+    }
+    Err("never in full screen".into())
 }
