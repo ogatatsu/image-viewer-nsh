@@ -3,8 +3,8 @@
 //! The spreads beside the one shown are mounted under it with their pictures
 //! loaded, so turning the page only changes which one is opaque.
 use crate::data::library;
-use crate::data::archive::Book;
-use crate::data::loader::{self, News, Want};
+use crate::data::archive::{Book, page_named};
+use crate::data::loader::{self, News, Start, Want};
 use crate::data::spread::{Place, Size as PageSize, Spread, pair, place};
 use crate::keys::Action;
 use crate::state::{Edge, Ends, State, Tab, same};
@@ -367,8 +367,7 @@ impl Reader {
             self.at.replace(Some(name.into()));
             return true;
         }
-        let name = name.to_lowercase();
-        let page = self.names.with_untracked(|n| n.iter().position(|n| n.to_lowercase() == name));
+        let page = self.names.with_untracked(|n| page_named(n, name));
         if let Some(page) = page {
             self.ending.replace(false);
             self.page.set(page)
@@ -416,7 +415,7 @@ impl Reader {
     fn open(self) {
         let (send, news) = async_channel::unbounded();
         let (path, id) = self.tab.with(|t| (t.path.clone(), t.id));
-        let start = self.page.get_untracked();
+        let start = Start { at: self.at.get(), from_end: self.ending.get() };
         let opening = loader::open(path, self.state.spools(), start, send.clone());
         self.opening.replace(Some(opening.clone()));
         spawn(async move {

@@ -3,7 +3,7 @@ use super::{archive, natural};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, UNIX_EPOCH};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -123,6 +123,24 @@ fn look(dir: &Path, left: &mut Vec<PathBuf>, out: &mut Found) {
         }
     }
 }
+/// How much the books take together; `None` once it has `ended` before all are
+/// counted. Reads what the scan did not tell. Blocks.
+pub fn bytes(books: &[Item], ended: &AtomicBool) -> Option<u64> {
+    let mut sum = 0;
+    for book in books {
+        if ended.load(Ordering::Relaxed) {
+            return None;
+        }
+        // The scan saw one file of it: a split RAR has more, and so has a
+        // folder, whatever it is called.
+        let whole = archive::is_archive(&book.path)
+            && !book.path.extension().is_some_and(|e| e.eq_ignore_ascii_case("rar"))
+            && book.cover == 0
+            && book.size > 0;
+        sum += if whole { book.size } else { archive::bytes(&book.path) }
+    }
+    Some(sum)
+}
 /// The books in the folder `book` is in, itself with them, in the order of
 /// their names. Blocks.
 pub fn beside(book: &Path) -> Vec<PathBuf> {
@@ -205,6 +223,21 @@ mod tests {
         assert_eq!(names, ["a", "v2", "第1巻"]);
         assert!(scan(dir.path()).unwrap().unread.is_empty());
         assert!(scan(&dir.path().join("gone")).is_none());
+    }
+    #[test]
+    fn the_sum_reads_only_what_the_scan_did_not_tell_and_ends() {
+        let dir = tempfile::tempdir().unwrap();
+        let book = |name: &str, size, cover| {
+            Item { path: dir.path().join(name), name: name.into(), modified: 0, size, cover }
+        };
+        std::fs::write(dir.path().join("c.rar"), [0; 30]).unwrap();
+        // A folder of pictures, called as an archive is.
+        std::fs::create_dir(dir.path().join("d.zip")).unwrap();
+        std::fs::write(dir.path().join("d.zip/1.jpg"), [0; 400]).unwrap();
+        // The first two are not there to be read.
+        let books = [book("a.zip", 1, 0), book("b.cbr", 2, 0), book("c.rar", 9, 0), book("d.zip", 9, 7)];
+        assert_eq!(bytes(&books, &AtomicBool::new(false)), Some(433));
+        assert_eq!(bytes(&books, &AtomicBool::new(true)), None);
     }
     #[test]
     fn a_scan_that_panics_leaves_the_books_known() {

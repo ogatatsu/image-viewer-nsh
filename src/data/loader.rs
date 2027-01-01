@@ -1,6 +1,7 @@
 //! Decodes the pages the readers want on a pool of threads, nearest first.
-use super::archive::Book;
+use super::archive::{Book, page_named};
 use super::picture::{self, Shared};
+use super::spread::Size;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::{Arc, Condvar, Mutex};
@@ -129,11 +130,23 @@ fn run(pool: &Pool) {
     let _ = send.try_send(News::Page(want, result));
 }
 
-/// Opens the book at `path` and reads its pages' sizes in the background.
-/// The sizes come once the pages up to `anchor`, where reading starts, are
-/// known (or after a moment, those known by then), then as more of them are:
-/// an archive that only reads from its start gives them one by one.
-pub fn open(path: PathBuf, spools: PathBuf, anchor: usize, send: Send) -> Opening {
+/// Where reading starts: at the page of a name, else at the end asked for.
+#[derive(Debug, Clone, Default)]
+pub struct Start {
+    pub at: Option<String>,
+    pub from_end: bool,
+}
+impl Start {
+    fn page(&self, names: &[String]) -> usize {
+        let other = if self.from_end { names.len().saturating_sub(1) } else { 0 };
+        self.at.as_ref().and_then(|at| page_named(names, at)).unwrap_or(other)
+    }
+}
+/// Opens the book at `path` and reads its pages' sizes in the background,
+/// those around its `start` first. They come once it is known how the pages
+/// there pair (or after a moment, those known by then), then as more of them
+/// are: an archive that only reads from its start gives them one by one.
+pub fn open(path: PathBuf, spools: PathBuf, start: Start, send: Send) -> Opening {
     let opening = Opening::default();
     let own = opening.clone();
     std::thread::spawn(move || {
@@ -155,7 +168,7 @@ pub fn open(path: PathBuf, spools: PathBuf, anchor: usize, send: Send) -> Openin
             return;
         }
         let _ = send.try_send(News::Opened(Ok(book.clone())));
-        measure(&book, anchor, &send)
+        measure(&book, start.page(&book.names), &send)
     });
     opening
 }
@@ -190,19 +203,33 @@ impl Opening {
         }
     }
 }
+/// The pages by how soon their sizes are wanted: the next few, then the others
+/// by how far they are from `anchor`.
+fn nearest(count: usize, anchor: usize) -> Vec<usize> {
+    let mut pages: Vec<_> = (0..count).collect();
+    pages.sort_by_key(|p| if *p < anchor { anchor - p } else { (p - anchor).saturating_sub(NEXT) });
+    pages
+}
+/// The pages after the first one shown that are wanted with it.
+const NEXT: usize = 3;
+/// Whether it is known how the pages pair from `anchor` on. Pairs start anew
+/// after a wide page: what comes before the last of those does not matter.
+fn settled(sizes: &[Size], anchor: usize) -> bool {
+    let after = sizes.iter().skip(anchor).take(NEXT + 1).all(|s| s.is_some());
+    let before = sizes[..anchor].iter().rev().find(|s| s.is_none_or(|(w, h)| w > h));
+    after && before.is_none_or(|s| s.is_some())
+}
 /// Reads the sizes of the book's pages and tells them as [`open`] says.
 fn measure(book: &Book, anchor: usize, send: &Send) {
     let count = book.len();
-    let first = (anchor + 4).min(count);
-    let (left, sizes) = (Mutex::new((0..count).collect::<Vec<_>>()), Mutex::new(vec![None; count]));
-    let done = Mutex::new(0usize);
+    let (left, sizes) = (Mutex::new(nearest(count, anchor)), Mutex::new(vec![None; count]));
     let changed = Condvar::new();
     std::thread::scope(|scope| {
         for _ in 0..4 {
             scope.spawn(|| {
                 while !book.is_closed() {
-                    // Whatever is unpacked, in any order: waiting for
-                    // the first pages would hold up those there are.
+                    // Whatever is unpacked: waiting for the nearest
+                    // pages would hold up those there are.
                     let next = {
                         let mut left = left.lock().unwrap();
                         if left.is_empty() {
@@ -218,27 +245,22 @@ fn measure(book: &Book, anchor: usize, send: &Send) {
                     let size = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| book.size(page)));
                     let size = size.ok().flatten().or(Some((0, 0)));
                     sizes.lock().unwrap()[page] = size;
-                    *done.lock().unwrap() += 1;
                     changed.notify_all();
                 }
             });
         }
-        // The pages are taken in order, so once this many are done all
-        // but the last few of them are the first ones.
-        let deadline = Duration::from_millis(250);
-        let guard = done.lock().unwrap();
-        let _ = changed
-            .wait_timeout_while(guard, deadline, |done| *done < (first + 3).min(count))
-            .unwrap();
-        let known = sizes.lock().unwrap().clone();
+        // As the sizes are once `enough` of them are known, or time is up.
+        let wait = |time, enough: &dyn Fn(&[Size]) -> bool| {
+            let guard = sizes.lock().unwrap();
+            changed.wait_timeout_while(guard, time, |s| !enough(s)).unwrap().0.clone()
+        };
+        let known = wait(Duration::from_millis(250), &|s| settled(s, anchor));
         let mut told = known.iter().flatten().count();
         let _ = send.try_send(News::Sizes(known, false));
         // At most this often: the reader pairs its pages anew each time.
         let pause = Duration::from_millis(100);
         while told < count && !book.is_closed() {
-            let guard = done.lock().unwrap();
-            drop(changed.wait_timeout_while(guard, pause, |done| *done < count).unwrap());
-            let known = sizes.lock().unwrap().clone();
+            let known = wait(pause, &|s| s.iter().all(|s| s.is_some()));
             let now = known.iter().flatten().count();
             if now > told && now < count {
                 let _ = send.try_send(News::Sizes(known, false));
@@ -286,6 +308,57 @@ mod tests {
         assert_eq!(last, Some((Some((0, 0)), true)));
         work.join().unwrap();
     }
+    /// The first told are of the pages reading starts at, with the book far
+    /// from read through.
+    #[test]
+    fn the_first_sizes_are_those_where_reading_starts() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.zip");
+        let page = |w: u32| to_jpeg(&Pixels { width: w, height: 100, data: vec![200; (w * 400) as usize] }, 80).unwrap();
+        let (tall, wide) = (page(70), page(140));
+        let names: Vec<_> = (0..3000).map(|p| format!("{p}.jpg")).collect();
+        let files: Vec<(&[u8], &[u8])> = names
+            .iter()
+            .enumerate()
+            .map(|(p, n)| (n.as_bytes(), if p == 2899 { &wide[..] } else { &tall[..] }))
+            .collect();
+        write_zip(&path, &files);
+        let (send, news) = async_channel::unbounded();
+        let start = Start { at: Some("2900.jpg".into()), from_end: false };
+        let opening = open(path, dir.path().into(), start, send);
+        let Ok(News::Opened(Ok(_book))) = news.recv_blocking() else { panic!("not opened") };
+        let Ok(News::Sizes(sizes, false)) = news.recv_blocking() else { panic!("sizes expected") };
+        opening.close();
+        assert!(sizes[2899..2904].iter().all(|s| s.is_some()));
+        assert_eq!(sizes[0], None);
+    }
+    #[test]
+    fn the_nearest_pages_are_sized_first_and_settle_the_pairs() {
+        let names: Vec<_> = (0..200).map(|p| format!("P{p}.jpg")).collect();
+        let start = |at: Option<&str>, from_end| Start { at: at.map(Into::into), from_end }.page(&names);
+        assert_eq!(start(None, false), 0);
+        assert_eq!(start(None, true), 199);
+        assert_eq!(start(Some("p150.JPG"), false), 150);
+        assert_eq!(start(Some("gone.jpg"), false), 0);
+        assert_eq!(start(Some("gone.jpg"), true), 199);
+
+        assert_eq!(nearest(6, 0), [0, 1, 2, 3, 4, 5]);
+        assert_eq!(nearest(10, 5), [5, 6, 7, 8, 4, 9, 3, 2, 1, 0]);
+        assert_eq!(nearest(5, 4), [4, 3, 2, 1, 0]);
+
+        let (tall, wide) = (Some((70, 100)), Some((140, 100)));
+        let mut sizes = vec![None; 12];
+        sizes[6..10].fill(tall);
+        assert!(!settled(&sizes, 6));
+        sizes[5] = tall;
+        assert!(!settled(&sizes, 6));
+        // The pairs start anew after it.
+        sizes[4] = wide;
+        assert!(settled(&sizes, 6));
+        assert!(!settled(&sizes, 7));
+        sizes[..].fill(tall);
+        assert!(settled(&sizes, 6) && settled(&sizes, 11) && settled(&[], 0));
+    }
     #[test]
     fn a_book_closed_while_it_opens_is_not_read() {
         let dir = tempfile::tempdir().unwrap();
@@ -307,7 +380,7 @@ mod tests {
         let (tall, wide) = (page(70, 100), page(140, 100));
         write_zip(&path, &[(b"1.jpg", &tall), (b"2.jpg", &wide), (b"3.jpg", b"broken")]);
         let (send, news) = async_channel::unbounded();
-        open(path, dir.path().into(), 0, send.clone());
+        open(path, dir.path().into(), Start::default(), send.clone());
         let Ok(News::Opened(Ok(book))) = news.recv_blocking() else { panic!("not opened") };
         let sizes = loop {
             match news.recv_blocking().unwrap() {

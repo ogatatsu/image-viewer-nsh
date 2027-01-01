@@ -34,6 +34,11 @@ pub fn is_picture(name: &str) -> bool {
     // macOS leaves `__MACOSX/._page.jpg` beside every page.
     !file.starts_with("._") && PICTURES.contains(&extension(name).as_str())
 }
+/// The page of that name, in whatever case.
+pub fn page_named(names: &[String], name: &str) -> Option<usize> {
+    let name = name.to_lowercase();
+    names.iter().position(|n| n.to_lowercase() == name)
+}
 /// Whether `path` is named as an archive.
 pub fn is_archive(path: &Path) -> bool {
     EXTENSIONS.contains(&extension(&path.to_string_lossy()).as_str())

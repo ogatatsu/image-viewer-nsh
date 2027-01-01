@@ -1,13 +1,15 @@
 //! What is known of the book the shelf's keys act on, beside the covers.
 use crate::data::archive::{self, Facts};
 use crate::data::clock;
-use crate::data::library::Item;
+use crate::data::library::{self, Item};
 use crate::keys::Action;
 use crate::state;
 use crate::tab::Shelf;
 use crate::ui::{self, Glyph, Tool};
 use nsh_core::prelude::*;
 use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 pub fn details(h: Shelf) -> View {
@@ -153,22 +155,22 @@ fn together(books: Memo<Vec<Item>>) -> View {
     const NAMES: usize = 20;
     // Not known yet, or not to be told.
     let total = signal(None::<Option<u64>>);
-    let turn = signal(0u64);
     effect(move || {
         let books = books.get();
-        untracked(|| {
-            turn.update(|t| *t += 1);
-            total.set(None)
-        });
-        let mine = turn.get_untracked();
+        untracked(|| total.set(None));
+        // Others are chosen, or the panel is gone: nobody waits for the sum.
+        let ended = Arc::new(AtomicBool::new(false));
+        let end = ended.clone();
+        cleanup(move || end.store(true, Ordering::Relaxed));
         spawn(async move {
             timer(Duration::from_millis(120)).await;
-            if turn.get_untracked() != mine {
+            if ended.load(Ordering::Relaxed) {
                 return;
             }
-            let sum = blocking(move || books.iter().map(|b| archive::bytes(&b.path)).sum()).await;
-            if turn.get_untracked() == mine {
-                total.set(Some(sum.ok()))
+            let own = ended.clone();
+            let sum = blocking(move || library::bytes(&books, &own)).await;
+            if !ended.load(Ordering::Relaxed) {
+                total.set(Some(sum.ok().flatten()))
             }
         });
     });
