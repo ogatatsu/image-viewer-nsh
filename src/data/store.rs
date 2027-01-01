@@ -124,10 +124,14 @@ fn read(path: &Path) -> io::Result<Vec<u8>> {
     }
     std::fs::read(path)
 }
-/// Says whether it was written. Blocks.
+/// Says whether the file has it. One that has it already is left alone:
+/// writing takes a moment on the drive. Blocks.
 pub fn save<T: Serialize>(path: &Path, value: &T) -> bool {
     let write = || -> io::Result<()> {
         let bytes = serde_json::to_vec_pretty(value)?;
+        if std::fs::read(path).is_ok_and(|there| there == bytes) {
+            return Ok(());
+        }
         for wait in [20, 80, 200] {
             // One that holds the old file is done in a moment, a full drive
             // is not.
@@ -205,6 +209,23 @@ mod tests {
         }
         // It is gone from its place now, which is no error.
         assert_eq!(load::<Settings>(&path).unwrap(), Settings::default());
+    }
+    #[test]
+    fn what_has_not_changed_is_not_written_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        let mut settings = Settings::default();
+        assert!(save(&path, &settings));
+        let old = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_600_000_000);
+        std::fs::File::options().write(true).open(&path).unwrap().set_modified(old).unwrap();
+        let written = || std::fs::metadata(&path).unwrap().modified().unwrap() != old;
+        assert!(save(&path, &settings) && !written());
+        settings.rtl = !settings.rtl;
+        assert!(save(&path, &settings) && written());
+        assert_eq!(load::<Settings>(&path).unwrap(), settings);
+        // One that is gone is there again.
+        std::fs::remove_file(&path).unwrap();
+        assert!(save(&path, &settings) && path.exists());
     }
     #[test]
     fn a_file_held_by_another_program_is_waited_for_or_an_error() {

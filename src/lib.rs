@@ -40,7 +40,25 @@ fn native(registry: &mut Registry) {
 /// The files a start of the app was given.
 fn given(start: &SecondInstance) -> Vec<PathBuf> {
     let paths = start.args.iter().filter(|a| !a.starts_with("--"));
-    paths.map(|a| Path::new(&start.cwd).join(a)).collect()
+    paths.map(|a| whole(&Path::new(&start.cwd).join(a))).collect()
+}
+/// A path as the shelf names it: without `..`, and with no separator at its
+/// end.
+fn whole(path: &Path) -> PathBuf {
+    std::path::absolute(path).as_deref().unwrap_or(path).components().collect()
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn files_given_are_named_as_on_the_shelf() {
+        for (given, path) in
+            [(r"..\本.zip", r"C:\読む\本.zip"), ("D:/漫画/", r"D:\漫画"), (r"\棚\.\巻", r"C:\棚\巻")]
+        {
+            let path = Path::new(path).as_os_str();
+            assert_eq!(whole(&Path::new(r"C:\読む\今").join(given)).as_os_str(), path);
+        }
+    }
 }
 #[component]
 pub fn App() -> impl IntoElement {

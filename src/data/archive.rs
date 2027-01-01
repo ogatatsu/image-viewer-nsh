@@ -23,6 +23,7 @@ unsafe extern "system" {}
 const LOCKED: &str = "password protected";
 /// One page never needs more; a crafted archive could claim to.
 const MAX_PAGE: u64 = 512 << 20;
+const TOO_LARGE: &str = "page too large";
 
 fn extension(name: &str) -> String {
     let file = name.rsplit(['/', '\\']).next().unwrap_or(name);
@@ -175,7 +176,10 @@ impl Spool {
             }
             Ok((start, done))
         };
-        let result = write().map_err(|e: io::Error| e.to_string());
+        self.tell(page, write().map_err(|e: io::Error| e.to_string()))
+    }
+    /// Where a page is, or why it is not there.
+    fn tell(&self, page: usize, result: Unpacked) {
         self.state.lock().unwrap()[page] = Some(result);
         self.ready.notify_all();
     }
@@ -240,7 +244,7 @@ fn read_file(path: &Path) -> io::Result<Vec<u8>> {
     let file = File::open(path)?;
     let len = file.metadata()?.len();
     if len > MAX_PAGE {
-        return Err(io::Error::other("page too large"));
+        return Err(io::Error::other(TOO_LARGE));
     }
     let mut bytes = Vec::with_capacity(len as usize);
     file.take(MAX_PAGE).read_to_end(&mut bytes)?;
@@ -354,12 +358,16 @@ impl Book {
         }
         let (path, count) = (path.to_owned(), names.len());
         let spool = Spool::start(count, spools, move |spool| {
-            seven_each(&path, |name, read| {
+            seven_each(&path, |entry, read| {
                 let mut read = Until { read, closed: &spool.closed };
-                if let Some(page) = entries.iter().position(|e| e == name) {
-                    let mut bytes = vec![];
-                    read.by_ref().take(MAX_PAGE).read_to_end(&mut bytes)?;
-                    spool.put(page, &bytes);
+                match entries.iter().position(|e| *e == entry.name) {
+                    Some(page) if entry.size > MAX_PAGE => spool.tell(page, Err(TOO_LARGE.into())),
+                    Some(page) => {
+                        let mut bytes = vec![];
+                        read.by_ref().take(MAX_PAGE).read_to_end(&mut bytes)?;
+                        spool.put(page, &bytes)
+                    }
+                    None => {}
                 }
                 // The next one comes after what is not wanted too. Read here,
                 // that ends as well once the book is closed.
@@ -399,7 +407,7 @@ impl Book {
                 f.take(HEAD).read_to_end(&mut head).ok()?;
                 Some(head)
             }),
-            Source::Zip(index, ..) => self.zip_entry(index[page], HEAD).ok(),
+            Source::Zip(index, ..) => self.zip_entry(index[page], Some(HEAD)).ok(),
             _ => None,
         };
         head.and_then(|h| super::picture::size(&h))
@@ -432,13 +440,14 @@ impl Book {
             }
         }, |page, bytes| tell(page, super::picture::size(&bytes)))
     }
-    fn zip_entry(&self, index: usize, limit: u64) -> Result<Vec<u8>, String> {
+    /// The bytes of an entry, or its first `head`.
+    fn zip_entry(&self, index: usize, head: Option<u64>) -> Result<Vec<u8>, String> {
         let Source::Zip(_, idle, first) = &self.source else {
             return Err("not a zip".into());
         };
         let taken = idle.lock().unwrap().pop();
         let mut zip = taken.unwrap_or_else(|| first.clone());
-        let bytes = zip_entry(&mut zip, index, limit);
+        let bytes = zip_entry(&mut zip, index, head);
         idle.lock().unwrap().push(zip);
         bytes
     }
@@ -448,7 +457,7 @@ impl Book {
     pub fn read(&self, page: usize) -> Result<Vec<u8>, String> {
         match &self.source {
             Source::Folder(paths) => read_file(&paths[page]).map_err(|e| e.to_string()),
-            Source::Zip(index, ..) => self.zip_entry(index[page], MAX_PAGE),
+            Source::Zip(index, ..) => self.zip_entry(index[page], None),
             Source::Rar(path, entries) => {
                 let mut found = None;
                 rar_each(path, |name| {
@@ -486,7 +495,7 @@ pub fn cover(path: &Path) -> Result<Vec<u8>, String> {
                 .map_err(|e| e.to_string())?;
             // Read whole, up to the size it is said to have.
             if reader.archive().files.iter().any(|f| f.name == *first && f.size > MAX_PAGE) {
-                return Err("page too large".into());
+                return Err(TOO_LARGE.into());
             }
             return reader.read_file(first).map_err(|e| e.to_string());
         }
@@ -540,12 +549,20 @@ pub fn facts(path: &Path) -> Result<Facts, String> {
     Ok(Facts { kind, pages, bytes: volumes_bytes(path) })
 }
 
-fn zip_entry(zip: &mut Zip, index: usize, limit: u64) -> Result<Vec<u8>, String> {
+fn zip_entry(zip: &mut Zip, index: usize, head: Option<u64>) -> Result<Vec<u8>, String> {
     let file = zip.by_index(index).map_err(|e| e.to_string())?;
+    if head.is_none() && file.size() > MAX_PAGE {
+        return Err(TOO_LARGE.into());
+    }
+    // One more than there may be: it may hold more than it says.
+    let limit = head.unwrap_or(MAX_PAGE + 1);
     let mut bytes = Vec::with_capacity(file.size().min(limit).min(64 << 20) as usize);
     file.take(limit)
         .read_to_end(&mut bytes)
         .map_err(|e| e.to_string())?;
+    if head.is_none() && bytes.len() as u64 > MAX_PAGE {
+        return Err(TOO_LARGE.into());
+    }
     Ok(bytes)
 }
 /// A ZIP's names carry no reliable encoding: UTF-8 when they are valid as
@@ -593,7 +610,7 @@ fn rar_each(
             Step::Last(page) => (page, true),
         };
         if header.entry().unpacked_size > MAX_PAGE {
-            return Err("page too large".into());
+            return Err(TOO_LARGE.into());
         }
         let (bytes, next) = header.read().map_err(|e| e.to_string())?;
         take(page, bytes);
@@ -665,14 +682,14 @@ impl<R: Read> Read for Until<'_, R> {
 /// Walks a 7z's files in archive order. An error of `each` ends the walk.
 fn seven_each(
     path: &Path,
-    mut each: impl FnMut(&str, &mut dyn Read) -> io::Result<()>,
+    mut each: impl FnMut(&sevenz_rust2::ArchiveEntry, &mut dyn Read) -> io::Result<()>,
 ) -> Result<(), String> {
     let file = SharedFile::open(path).map_err(|e| e.to_string())?;
     let mut reader = sevenz_rust2::ArchiveReader::new(file, sevenz_rust2::Password::empty())
         .map_err(|e| e.to_string())?;
     reader
         .for_each_entries(|entry, read| {
-            each(&entry.name, read)?;
+            each(entry, read)?;
             Ok(true)
         })
         .map_err(|e| e.to_string())
@@ -855,6 +872,36 @@ pub mod tests {
         let book = Book::open(dir.path(), dir.path()).unwrap();
         assert_eq!(book.read(0).unwrap_err(), "page too large");
         assert_eq!(book.size(0), None);
+    }
+    #[test]
+    fn a_zip_s_page_too_large_is_not_cut_short() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.zip");
+        write_zip(&path, &[(b"1.bmp", b"one"), (b"2.bmp", b"two")]);
+        // What the index says of the first.
+        let mut bytes = std::fs::read(&path).unwrap();
+        let at = bytes.windows(4).position(|w| w == b"PK\x01\x02").unwrap();
+        bytes[at + 24..at + 28].copy_from_slice(&(MAX_PAGE as u32 + 1).to_le_bytes());
+        std::fs::write(&path, bytes).unwrap();
+        let book = Book::open(&path, dir.path()).unwrap();
+        assert_eq!(book.read(0).unwrap_err(), TOO_LARGE);
+        assert_eq!(cover(&path).unwrap_err(), TOO_LARGE);
+        assert_eq!(book.read(1).unwrap(), b"two");
+    }
+    #[test]
+    #[ignore = "writes 512 MB"]
+    fn a_seven_zip_s_page_too_large_is_not_cut_short() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.7z");
+        let mut w = sevenz_rust2::ArchiveWriter::create(&path).unwrap();
+        w.set_content_methods(vec![sevenz_rust2::EncoderMethod::COPY.into()]);
+        let entry = sevenz_rust2::ArchiveEntry::new_file;
+        w.push_archive_entry(entry("1.bmp"), Some(io::repeat(0).take(MAX_PAGE + 1))).unwrap();
+        w.push_archive_entry(entry("2.bmp"), Some(&b"two"[..])).unwrap();
+        w.finish().unwrap();
+        let book = Book::open(&path, dir.path()).unwrap();
+        assert_eq!(book.read(0).unwrap_err(), TOO_LARGE);
+        assert_eq!(book.read(1).unwrap(), b"two");
     }
     #[test]
     fn what_earlier_versions_left_unpacked_goes_and_nothing_else() {

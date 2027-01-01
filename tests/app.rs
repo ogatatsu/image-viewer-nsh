@@ -2382,6 +2382,48 @@ fn a_book_that_stays_in_the_bin_in_part_is_told_of() {
     assert_eq!(std::fs::read(&first).unwrap(), b"another");
     assert!(bin().join(first.file_name().unwrap()).exists());
 }
+/// Its tab goes with it, as the one before.
+#[test]
+fn a_book_opened_again_while_it_is_deleted_is_closed() -> Test {
+    use std::os::windows::fs::OpenOptionsExt;
+    bin();
+    let library = tempfile::tempdir().unwrap();
+    let book = library.path().join("開き直す.zip");
+    zip(&book, &[(70, 100); 3]);
+    let mut app = shelf_of(library.path(), "label:開き直す")?;
+    app.answer_dialogs_myself();
+    app.press("label:開き直す")?;
+    let held = std::fs::OpenOptions::new().read(true).share_mode(1).open(&book).unwrap();
+    app.press_key("delete")?;
+    answer(&mut app, "「開き直す」を削除しますか？", "ごみ箱へ移す")?;
+    app.wait_for("1冊をごみ箱へ移しています。")?;
+    open(&mut app, "label:開き直す")?;
+    app.wait_for("label:タブを閉じる")?;
+    drop(held);
+    app.wait_for("「開き直す」をごみ箱へ移しました")?;
+    app.wait_for_gone("label:タブを閉じる", SOON)?;
+    assert!(!book.exists());
+    Ok(())
+}
+#[test]
+fn folders_in_one_another_list_a_book_once_whatever_their_case() -> Test {
+    let library = tempfile::tempdir().unwrap();
+    let inner = library.path().join("Inner");
+    std::fs::create_dir(&inner).unwrap();
+    zip(&inner.join("一度だけ.zip"), &[(70, 100)]);
+    let mut app = shelf_of(library.path(), "label:一度だけ")?;
+    app.on_open_dialog(vec![library.path().join("INNER")])?;
+    app.press("フォルダを登録… >> nth=0")?;
+    app.wait_for("label:INNER")?;
+    app.wait(Duration::from_millis(300))?;
+    app.wait_for_gone("label:フォルダを調べています", SOON)?;
+    // On the shelf of that folder, and among all.
+    assert_eq!(app.screen().count("label:一度だけ")?, 1);
+    app.press("すべて")?;
+    app.wait(Duration::from_millis(300))?;
+    assert_eq!(app.screen().count("label:一度だけ")?, 1);
+    Ok(())
+}
 /// Its tab comes back among the others, at its page.
 #[test]
 fn a_book_that_could_not_be_deleted_is_read_on_where_it_was() -> Test {

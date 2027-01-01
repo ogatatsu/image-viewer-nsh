@@ -1,6 +1,7 @@
 //! What was done to the books' files: a line of JSON for each book, added at
 //! the end of a file that is never shortened by itself.
 use serde::{Deserialize, Serialize};
+use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -97,7 +98,7 @@ impl Log {
         Ok(())
     }
 }
-/// Adds them at the end. Blocks.
+/// Adds them at the end, all or none. Blocks.
 fn add(path: &Path, entries: &[Entry]) -> io::Result<()> {
     if entries.is_empty() {
         return Ok(());
@@ -106,10 +107,11 @@ fn add(path: &Path, entries: &[Entry]) -> io::Result<()> {
         std::fs::create_dir_all(dir)?;
     }
     let mut file =
-        insist(|| std::fs::OpenOptions::new().read(true).append(true).create(true).open(path))?;
+        insist(|| File::options().read(true).write(true).create(true).truncate(false).open(path))?;
     let mut lines = vec![];
     // A line a power cut left unfinished costs itself alone.
-    if file.seek(SeekFrom::End(0))? > 0 {
+    let end = file.seek(SeekFrom::End(0))?;
+    if end > 0 {
         let mut last = [0];
         file.seek(SeekFrom::End(-1))?;
         file.read_exact(&mut last)?;
@@ -121,7 +123,17 @@ fn add(path: &Path, entries: &[Entry]) -> io::Result<()> {
         serde_json::to_writer(&mut lines, entry)?;
         lines.push(b'\n')
     }
-    file.write_all(&lines)
+    append(&mut file, end, |file| file.write_all(&lines))
+}
+/// Writes after `end`. What a full drive cut short is taken away again: all
+/// of it is written anew the next time.
+fn append(file: &mut File, end: u64, write: impl FnOnce(&mut File) -> io::Result<()>) -> io::Result<()> {
+    file.seek(SeekFrom::Start(end))?;
+    write(file).inspect_err(|_| {
+        if let Err(e) = file.set_len(end) {
+            log::warn!("history: {e}")
+        }
+    })
 }
 /// All of them, the latest first. A line that makes no sense is passed over.
 /// Blocks.
@@ -170,6 +182,24 @@ mod tests {
         log.clear(&path).unwrap();
         log.write(&path);
         assert_eq!(read(&path).unwrap(), []);
+    }
+    #[test]
+    fn a_write_cut_short_leaves_nothing_behind() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("history.jsonl");
+        let entry = |at| Entry { at, act: Act::Delete, from: "本.zip".into(), to: None, why: None };
+        add(&path, &[entry(1)]).unwrap();
+        let before = std::fs::read(&path).unwrap();
+        let mut file = File::options().read(true).write(true).open(&path).unwrap();
+        let cut = append(&mut file, before.len() as u64, |file| {
+            file.write_all(&before)?;
+            Err(io::ErrorKind::StorageFull.into())
+        });
+        assert!(cut.is_err());
+        drop(file);
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        add(&path, &[entry(2)]).unwrap();
+        assert_eq!(read(&path).unwrap(), [entry(2), entry(1)]);
     }
     #[test]
     fn entries_add_up_and_a_torn_line_costs_only_itself() {

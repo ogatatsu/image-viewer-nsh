@@ -18,7 +18,7 @@ use std::collections::{HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -92,6 +92,9 @@ struct Kept {
     scan: Arc<AtomicU64>,
     /// Keeping what a scan found.
     keeping: Turns,
+    /// The thumbnails books took with them as they moved, which a scan from
+    /// before does not know of.
+    taken: Arc<Mutex<HashSet<PathBuf>>>,
     saves: u64,
     saving: Turns,
     /// The last save failed.
@@ -284,6 +287,18 @@ fn now() -> u64 {
 /// Windows paths name one file whatever their case.
 pub(crate) fn same(a: &Path, b: &Path) -> bool {
     a.to_string_lossy().to_lowercase() == b.to_string_lossy().to_lowercase()
+}
+/// Whether `path` is in the folder, or is it, whatever their case.
+fn within(path: &Path, folder: &Path) -> bool {
+    let mut parts = path.components();
+    folder.components().all(|f| {
+        parts.next().is_some_and(|p| p == f || same(p.as_ref(), f.as_ref()))
+    })
+}
+/// The first of the books found in several folders, one of which is in
+/// another.
+fn once(seen: &mut HashSet<String>, item: &Item) -> bool {
+    seen.insert(item.path.to_string_lossy().to_lowercase())
 }
 fn dirs() -> (Paths, Option<tempfile::TempDir>) {
     if let Some(dir) = std::env::var_os("IMAGE_VIEWER_DATA").map(PathBuf::from) {
@@ -500,6 +515,7 @@ impl State {
                 next: 1,
                 scan: Arc::default(),
                 keeping: Turns::default(),
+                taken: Default::default(),
                 saves: 0,
                 saving: Turns::default(),
                 unsaved: false,
@@ -799,14 +815,14 @@ impl State {
                     missing.push(folder.clone());
                     library::Found { items: vec![], unread: vec![folder.clone()] }
                 });
-                let kept = old.iter().filter(|i| found.unread.iter().any(|u| i.path.starts_with(u)));
+                let kept = old.iter().filter(|i| found.unread.iter().any(|u| within(&i.path, u)));
                 items.extend(
-                    found.items.into_iter().chain(kept.cloned()).filter(|i| seen.insert(i.path.clone())),
+                    found.items.into_iter().chain(kept.cloned()).filter(|i| once(&mut seen, i)),
                 );
             }
             // The folders of these are not known now: they stay as they were.
             if no_settings {
-                items.extend(old.into_iter().filter(|i| seen.insert(i.path.clone())))
+                items.extend(old.into_iter().filter(|i| once(&mut seen, i)))
             }
             // The shelves need not sort them anew each time.
             items.sort_by(library::by_name);
@@ -820,8 +836,9 @@ impl State {
         if self.no_settings() {
             return;
         }
-        let (paths, latest, keeping) =
-            self.kept.with(|k| (k.paths.clone(), k.scan.clone(), k.keeping.clone()));
+        let (paths, latest, keeping, taken) = self
+            .kept
+            .with(|k| (k.paths.clone(), k.scan.clone(), k.keeping.clone(), k.taken.clone()));
         // The folders lost with broken settings are registered again one by
         // one: the thumbnails of all are still good.
         let lost = self.kept.with(|k| k.broken.iter().any(|(file, _)| *file == k.paths.settings()));
@@ -837,7 +854,12 @@ impl State {
                     break;
                 }
                 let file = entry.path();
-                if file.extension().is_some_and(|e| e == "jpg") && !used.contains(&file) {
+                if file.extension().is_none_or(|e| e != "jpg") || used.contains(&file) {
+                    continue;
+                }
+                // Held until it is gone: none is copied there meanwhile.
+                let taken = taken.lock().unwrap_or_else(|e| e.into_inner());
+                if !taken.contains(&file) {
                     let _ = std::fs::remove_file(file);
                 }
             }
@@ -884,7 +906,7 @@ impl State {
         match place {
             Place::All => true,
             Place::Favorites => self.is_favorite(&item.path),
-            Place::Folder(folder) => item.path.starts_with(folder),
+            Place::Folder(folder) => within(&item.path, folder),
         }
     }
     pub fn cover_file(self, item: &Item) -> PathBuf {
@@ -935,7 +957,7 @@ impl State {
     /// Of one outside the registered folders nothing is known.
     pub fn may_be_there(self, path: &Path) -> bool {
         self.items.with(|items| items.iter().any(|i| i.path == path))
-            || !self.settings.with(|s| s.folders.iter().any(|f| path.starts_with(f)))
+            || !self.settings.with(|s| s.folders.iter().any(|f| within(path, f)))
     }
 
     // Deleting.
@@ -1063,6 +1085,12 @@ impl State {
                 shelf.forget(&gone, failed.is_empty() && from == Some(shelf.id))
             }
             gone.iter().for_each(|path| self.forget_closed(path));
+            // Opened again while it was on its way.
+            for tab in self.tabs.get_untracked() {
+                if gone.iter().any(|path| same(path, &tab.path)) {
+                    self.take_away(tab.id)
+                }
+            }
             // What is still there opens again, where it was among the others.
             let again = self.tabs.get_untracked();
             let mut less = 0;
@@ -1373,6 +1401,7 @@ impl State {
                     self.let_go(&book.path);
                     let (dir, old) = (self.kept.with(|k| k.paths.thumbs()), book.clone());
                     let (job, registered) = (job.clone(), registered.clone());
+                    let taken = self.kept.with(|k| k.taken.clone());
                     let went = blocking(move || {
                         let places = ready.places();
                         let path = ready.finish(&job)?;
@@ -1382,7 +1411,12 @@ impl State {
                         // Its cover is still good, under another name.
                         let (was, is) = (thumbs::file(&dir, &old), thumbs::file(&dir, &new));
                         // Which is the same but for the capitals.
-                        let cover = if was == is { is.exists() } else { std::fs::copy(was, is).is_ok() };
+                        let cover = if was == is {
+                            is.exists()
+                        } else {
+                            taken.lock().unwrap_or_else(|e| e.into_inner()).insert(is.clone());
+                            std::fs::copy(was, is).is_ok()
+                        };
                         Ok((new, cover, left))
                     });
                     went.await.unwrap_or(Err(moving::Failure::Other))
@@ -1944,6 +1978,12 @@ async fn show_place(path: PathBuf) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_folder_holds_its_books_whatever_their_case() {
+        let within = |a: &str, b: &str| within(Path::new(a), Path::new(b));
+        assert!(within(r"D:\Manga\甲\1.zip", r"d:\manga") && within(r"D:\Manga", r"D:\MANGA\"));
+        assert!(!within(r"D:\Manga2\1.zip", r"D:\Manga") && !within(r"D:\", r"D:\Manga"));
+    }
     #[test]
     fn a_drag_says_what_its_drop_does() {
         let dir = tempfile::tempdir().unwrap();

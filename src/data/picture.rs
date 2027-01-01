@@ -285,11 +285,23 @@ mod wic {
     use windows::Win32::Graphics::Imaging::*;
     use windows::Win32::System::Com::*;
 
+    /// Keeps the process in COM's multithreaded apartment for good: every
+    /// thread without one of its own is in it then, and none has to enter and
+    /// leave it, which would load the codecs anew each time.
+    fn enter() {
+        static ENTERED: std::sync::Once = std::sync::Once::new();
+        ENTERED.call_once(|| {
+            // SAFETY: a plain call.
+            if let Err(e) = unsafe { CoIncrementMTAUsage() } {
+                log::warn!("no codecs of Windows: {e}")
+            }
+        })
+    }
     fn frame(bytes: &[u8]) -> windows::core::Result<(IWICImagingFactory, IWICBitmapFrameDecode)> {
+        enter();
         // SAFETY: plain COM calls; the stream borrows `bytes`, which outlives
         // both returned objects in the two callers below.
         unsafe {
-            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
             let factory: IWICImagingFactory =
                 CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?;
             let stream = factory.CreateStream()?;
@@ -372,6 +384,20 @@ mod tests {
             assert_eq!(p.data.len(), (target.0 * target.1 * 4) as usize);
             assert!(at(&p, target.0 / 8, target.1 / 2) < 30, "{target:?}");
             assert!(at(&p, target.0 * 7 / 8, target.1 - 1) > 225, "{target:?}");
+        }
+    }
+    #[test]
+    fn windows_codecs_work_on_every_thread() {
+        let bytes = to_jpeg(&halves(40, 30), 90).unwrap();
+        for _ in 0..2 {
+            std::thread::scope(|s| {
+                for _ in 0..4 {
+                    s.spawn(|| {
+                        assert_eq!(wic::size(&bytes), Some((40, 30)));
+                        assert_eq!(wic::decode(&bytes).unwrap().data.len(), 40 * 30 * 4);
+                    });
+                }
+            })
         }
     }
     #[test]
