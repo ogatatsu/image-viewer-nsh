@@ -1,6 +1,7 @@
 //! A book: the pages of an archive or of a folder of pictures, read in any
 //! order from any thread.
 use super::natural;
+use std::collections::HashMap;
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::os::windows::fs::FileExt;
@@ -404,6 +405,33 @@ impl Book {
         head.and_then(|h| super::picture::size(&h))
             .or_else(|| super::picture::size(&self.read(page).ok()?))
     }
+    /// Whether the sizes of many pages are to be had by [`Self::walk_sizes`]:
+    /// [`Self::size`] of each would walk a RAR to its page anew.
+    pub fn is_walked(&self) -> bool {
+        matches!(self.source, Source::Rar(..))
+    }
+    /// Walks the archive once, and tells the sizes of the pages that `wants`
+    /// takes. An error, as of a broken page, ends the walk.
+    pub fn walk_sizes(
+        &self,
+        mut wants: impl FnMut(usize) -> Walk,
+        mut tell: impl FnMut(usize, Option<(u32, u32)>),
+    ) -> Result<(), String> {
+        let Source::Rar(path, entries) = &self.source else { return Ok(()) };
+        let pages: HashMap<&Path, usize> =
+            entries.iter().enumerate().map(|(page, e)| (e.as_path(), page)).collect();
+        rar_each(path, |name| {
+            if self.is_closed() {
+                return Step::Stop;
+            }
+            let Some(page) = pages.get(name).copied() else { return Step::Skip };
+            match wants(page) {
+                Walk::Take => Step::Read(page),
+                Walk::Pass => Step::Skip,
+                Walk::Stop => Step::Stop,
+            }
+        }, |page, bytes| tell(page, super::picture::size(&bytes)))
+    }
     fn zip_entry(&self, index: usize, limit: u64) -> Result<Vec<u8>, String> {
         let Source::Zip(_, idle, first) = &self.source else {
             return Err("not a zip".into());
@@ -530,6 +558,13 @@ fn zip_name(raw: &[u8]) -> String {
     name.replace('\\', "/")
 }
 
+/// What [`Book::walk_sizes`] does at a page.
+pub enum Walk {
+    Take,
+    Pass,
+    /// Ends the walk.
+    Stop,
+}
 enum Step {
     Skip,
     Read(usize),

@@ -1,7 +1,8 @@
 //! Decodes the pages the readers want on a pool of threads, nearest first.
-use super::archive::{Book, page_named};
+use super::archive::{Book, Walk, page_named};
 use super::picture::{self, Shared};
 use super::spread::Size;
+use std::cell::Cell;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::{Arc, Condvar, Mutex};
@@ -220,6 +221,47 @@ fn settled(sizes: &[Size], anchor: usize) -> bool {
     let before = sizes[..anchor].iter().rev().find(|s| s.is_none_or(|(w, h)| w > h));
     after && before.is_none_or(|s| s.is_some())
 }
+/// Takes pages from `left` in the order the archive has them, those around
+/// `anchor` in a walk of their own before the others. Several threads share
+/// the pages, each on its own walk. What no walk comes to stays in `left`.
+fn walk(book: &Book, anchor: usize, left: &Mutex<Vec<usize>>, tell: &dyn Fn(usize, Size)) {
+    /// The pages of the first walk, to tell how those shown pair.
+    const AROUND: usize = 16;
+    let all = nearest(book.len(), anchor);
+    let around = &all[..all.len().min(AROUND)];
+    for wanted in [around, &all] {
+        let all = wanted.len() == all.len();
+        // A broken page ends a walk: the next one goes on without it.
+        loop {
+            let taken = Cell::new(None);
+            let wants = |page| {
+                let mut left = left.lock().unwrap();
+                if left.is_empty() || !all && !left.iter().any(|p| wanted.contains(p)) {
+                    return Walk::Stop;
+                }
+                match left.iter().position(|p| *p == page).filter(|_| all || wanted.contains(&page)) {
+                    Some(i) => {
+                        left.remove(i);
+                        taken.set(Some(page));
+                        Walk::Take
+                    }
+                    None => Walk::Pass,
+                }
+            };
+            let found = |page, size| {
+                taken.set(None);
+                tell(page, size)
+            };
+            // A decoder may panic on a broken file.
+            let work = std::panic::AssertUnwindSafe(|| book.walk_sizes(wants, found));
+            let _ = std::panic::catch_unwind(work);
+            match taken.get() {
+                Some(broken) if !book.is_closed() => tell(broken, None),
+                _ => break,
+            }
+        }
+    }
+}
 /// Reads the sizes of the book's pages and tells them as [`open`] says.
 fn measure(book: &Book, anchor: usize, send: &Send) {
     let count = book.len();
@@ -228,6 +270,12 @@ fn measure(book: &Book, anchor: usize, send: &Send) {
     std::thread::scope(|scope| {
         for _ in 0..4 {
             scope.spawn(|| {
+                if book.is_walked() {
+                    walk(book, anchor, &left, &|page, size| {
+                        sizes.lock().unwrap()[page] = size.or(Some((0, 0)));
+                        changed.notify_all();
+                    })
+                }
                 while !book.is_closed() {
                     // Whatever is unpacked: waiting for the nearest
                     // pages would hold up those there are.

@@ -807,6 +807,85 @@ fn split_rar_is_read_across_its_parts() -> Test {
     Ok(())
 }
 
+/// The sizes of a RAR's pages come from a few walks through it, which a
+/// broken page does not end for the others.
+#[test]
+fn rar_pages_are_sized_in_a_few_walks() -> Test {
+    use nsh_app_image_viewer_nsh::data::archive::{Book, Walk};
+    use nsh_app_image_viewer_nsh::data::loader::{News, Start, open};
+    let rar = Path::new(r"C:\Program Files\WinRAR\Rar.exe");
+    if !rar.exists() {
+        eprintln!("skipped: no Rar.exe");
+        return Ok(());
+    }
+    let (pages, books) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    const COUNT: usize = 40;
+    for i in 0..COUNT {
+        let mut bytes = jpeg(60 + i as u32, 100);
+        match i {
+            // Says nothing of its size, and is broken below.
+            5 => bytes = b"BROKEN PAGE".repeat(100),
+            // Larger than a part.
+            _ if i % 2 == 0 => bytes.extend((0..900_000).map(|b| (b * (i + 1) % 251) as u8)),
+            _ => {}
+        }
+        std::fs::write(pages.path().join(format!("{i}.jpg")), bytes).unwrap();
+    }
+    let pack = |name: &str, more: &[&str]| {
+        let done = std::process::Command::new(rar)
+            .current_dir(pages.path())
+            .args(["a", "-idq", "-s-"])
+            .args(more)
+            .arg(books.path().join(name))
+            .arg("*.jpg")
+            .status()
+            .unwrap();
+        assert!(done.success())
+    };
+    pack("stored.rar", &["-m0"]);
+    pack("packed.rar", &["-m3"]);
+    pack("split.rar", &["-m0", "-v700k"]);
+    let mut bytes = std::fs::read(books.path().join("stored.rar")).unwrap();
+    let at = bytes.windows(11).position(|w| w == b"BROKEN PAGE").unwrap();
+    bytes[at] = b'X';
+    std::fs::write(books.path().join("broken.rar"), bytes).unwrap();
+    let split = std::fs::read_dir(books.path())
+        .unwrap()
+        .map(|f| f.unwrap().path())
+        .filter(|p| p.to_string_lossy().contains("split"))
+        .min()
+        .unwrap();
+    assert!(split.to_string_lossy().contains(".part"));
+    let spools = tempfile::tempdir().unwrap();
+    let wanted: Vec<_> =
+        (0..COUNT).map(|i| Some(if i == 5 { (0, 0) } else { (60 + i as u32, 100) })).collect();
+    let paths = ["stored.rar", "packed.rar", "broken.rar"].map(|n| books.path().join(n));
+    for path in paths.into_iter().chain([split]) {
+        for from_end in [false, true] {
+            let (send, news) = async_channel::unbounded();
+            let start = Start { at: None, from_end };
+            let _opening = open(path.clone(), spools.path().into(), start, send);
+            let sizes = loop {
+                match news.recv_blocking().unwrap() {
+                    News::Sizes(sizes, true) => break sizes,
+                    News::Opened(Err(e)) => panic!("{path:?}: {e}"),
+                    _ => {}
+                }
+            };
+            assert_eq!(sizes, wanted, "{path:?}");
+        }
+        // One walk comes to every page.
+        if !path.ends_with("broken.rar") {
+            let book = Book::open(&path, spools.path())?;
+            assert!(book.is_walked());
+            let mut found = vec![None; COUNT];
+            book.walk_sizes(|_| Walk::Take, |page, size| found[page] = size.or(Some((0, 0))))?;
+            assert_eq!(found, wanted, "{path:?}");
+        }
+    }
+    Ok(())
+}
+
 /// Files deleted by a test go here, not to this computer's Recycle Bin.
 fn bin() -> &'static Path {
     nsh_app_image_viewer_nsh::data::trash::STAND_IN
