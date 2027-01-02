@@ -37,9 +37,7 @@ struct Raw {
 /// A picture's size as it is shown (its orientation applied), from its
 /// first bytes; `None` when they do not say.
 pub fn size(bytes: &[u8]) -> Option<(u32, u32)> {
-    let reader = image::ImageReader::new(Cursor::new(bytes))
-        .with_guessed_format()
-        .ok()?;
+    let reader = image::ImageReader::new(Cursor::new(bytes)).with_guessed_format().ok()?;
     let jpeg = reader.format() == Some(image::ImageFormat::Jpeg);
     let (w, h) = match reader.format() {
         Some(_) => reader.into_dimensions().ok(),
@@ -71,9 +69,7 @@ pub fn decode(bytes: &[u8], target: (u32, u32)) -> Result<Pixels, String> {
 /// Decodes `bytes` to fit in `bounds`, never enlarged.
 pub fn decode_within(bytes: &[u8], bounds: (u32, u32)) -> Result<Pixels, String> {
     let (w, h) = size(bytes).ok_or("unknown picture format")?;
-    let k = (bounds.0 as f64 / w as f64)
-        .min(bounds.1 as f64 / h as f64)
-        .min(1.);
+    let k = (bounds.0 as f64 / w as f64).min(bounds.1 as f64 / h as f64).min(1.);
     let side = |v: u32| ((v as f64 * k).round() as u32).max(1);
     decode(bytes, (side(w), side(h)))
 }
@@ -133,14 +129,11 @@ fn jpeg(bytes: &[u8], target: Option<(u32, u32)>) -> Result<Raw, String> {
     if let Some((tw, th)) = target {
         // Some headroom keeps the final filter in charge of sharpness.
         let covers = |n: u32, d: u32| w * n / d >= tw * 5 / 4 && h * n / d >= th * 5 / 4;
-        let scale = [
-            (1, 8, JpegScale::Eighth),
-            (1, 4, JpegScale::Quarter),
-            (1, 2, JpegScale::Half),
-        ]
-        .into_iter()
-        .find(|(n, d, _)| covers(*n, *d))
-        .map(|(_, _, s)| s);
+        let scale =
+            [(1, 8, JpegScale::Eighth), (1, 4, JpegScale::Quarter), (1, 2, JpegScale::Half)]
+                .into_iter()
+                .find(|(n, d, _)| covers(*n, *d))
+                .map(|(_, _, s)| s);
         options = options.jpeg_set_scale(scale);
     }
     let decode = |options| {
@@ -181,11 +174,8 @@ fn resize(raw: Raw, w: u32, h: u32) -> Result<Raw, String> {
     let mut out = fir::images::Image::new(w, h, raw.kind);
     // Lanczos when shrinking keeps lines crisp and screentones free of moire;
     // enlarging, it would ring around the lines.
-    let filter = if w < raw.width {
-        fir::FilterType::Lanczos3
-    } else {
-        fir::FilterType::CatmullRom
-    };
+    let filter =
+        if w < raw.width { fir::FilterType::Lanczos3 } else { fir::FilterType::CatmullRom };
     let options = fir::ResizeOptions::new().resize_alg(fir::ResizeAlg::Convolution(filter));
     RESIZER
         .with_borrow_mut(|r| r.resize(&source, &mut out, &options))
@@ -404,7 +394,8 @@ mod tests {
     fn exif_orientation_turns_the_picture() {
         let plain = to_jpeg(&halves(400, 200), 90).unwrap();
         // APP1 with one entry: orientation 6 (turn it a quarter clockwise).
-        let mut exif = b"Exif\0\0II\x2a\0\x08\0\0\0\x01\0\x12\x01\x03\0\x01\0\0\0\x06\0\0\0\0\0\0\0".to_vec();
+        let mut exif =
+            b"Exif\0\0II\x2a\0\x08\0\0\0\x01\0\x12\x01\x03\0\x01\0\0\0\x06\0\0\0\0\0\0\0".to_vec();
         let mut bytes = vec![0xFF, 0xD8, 0xFF, 0xE1];
         bytes.extend(((exif.len() + 2) as u16).to_be_bytes());
         bytes.append(&mut exif);
@@ -427,7 +418,10 @@ mod tests {
         // Clear on the left, black on the right, in between half of each.
         let line = [[0, 0, 0, 0], [0, 0, 0, 128], [0, 0, 0, 255]].concat();
         let mut png = Cursor::new(vec![]);
-        image::RgbaImage::from_raw(3, 1, line).unwrap().write_to(&mut png, image::ImageFormat::Png).unwrap();
+        image::RgbaImage::from_raw(3, 1, line)
+            .unwrap()
+            .write_to(&mut png, image::ImageFormat::Png)
+            .unwrap();
         let p = decode(png.get_ref(), (3, 1)).unwrap();
         assert_eq!(p.data, [[255; 4], [127, 127, 127, 255], [0, 0, 0, 255]].concat());
     }

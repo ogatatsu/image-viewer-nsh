@@ -32,6 +32,10 @@ pub fn progress(label: &'static str, value: impl Fn() -> f32 + 'static) -> impl 
             s.h(px(4.)).rounded_full().overflow_hidden().bg(|| theme().foreground.opacity(0.18))
         })
         .indicator_style(|s| {
-            s.h(px(4.)).rounded_full().bg(|| theme().primary).transition_all().duration(motion(FAST))
+            s.h(px(4.))
+                .rounded_full()
+                .bg(|| theme().primary)
+                .transition_all()
+                .duration(motion(FAST))
         })
 }

@@ -413,10 +413,27 @@ fn the_shelf_filters_and_says_when_nothing_matches() -> Test {
 fn titles_with_digits_of_both_widths_are_all_listed() -> Test {
     let library = tempfile::tempdir().unwrap();
     for name in [
-        "15年目の本16", "17年目の本15", "21年目の本19", "23年目の本14", "26年目の本11", "30年目の本12",
-        "30年目の本18", "6年目の本10", "6年目の本13", "8年目の本17", "猫の本20", "１年目の本0",
-        "１年目の本4", "１０年目の本3", "１０年目の本9", "２年目の本2", "２年目の本6", "２年目の本8",
-        "３年目の本1", "３年目の本7", "５年目の本5",
+        "15年目の本16",
+        "17年目の本15",
+        "21年目の本19",
+        "23年目の本14",
+        "26年目の本11",
+        "30年目の本12",
+        "30年目の本18",
+        "6年目の本10",
+        "6年目の本13",
+        "8年目の本17",
+        "猫の本20",
+        "１年目の本0",
+        "１年目の本4",
+        "１０年目の本3",
+        "１０年目の本9",
+        "２年目の本2",
+        "２年目の本6",
+        "２年目の本8",
+        "３年目の本1",
+        "３年目の本7",
+        "５年目の本5",
     ] {
         zip(&library.path().join(format!("{name}.zip")), &[(7, 10)]);
     }
@@ -587,9 +604,10 @@ fn the_shelf_scrolls_only_for_a_cover_out_of_view() -> Test {
     let mut app = shelf_of(library.path(), "label:第01巻")?;
     let still = |app: &mut Headless| app.wait(Duration::from_millis(400));
     let top = |app: &Headless, i: usize| -> Option<f32> {
-        app.screen().layout(&format!("id:shelf >> label:第{i:02}巻")).ok()?.map(|l| {
-            l.bounds.origin.y.0
-        })
+        app.screen()
+            .layout(&format!("id:shelf >> label:第{i:02}巻"))
+            .ok()?
+            .map(|l| l.bounds.origin.y.0)
     };
     app.press("label:第01巻")?;
     still(&mut app)?;
@@ -782,11 +800,7 @@ fn split_rar_is_read_across_its_parts() -> Test {
         .status()
         .unwrap();
     assert!(done.success());
-    let first = std::fs::read_dir(books.path())
-        .unwrap()
-        .map(|f| f.unwrap().path())
-        .min()
-        .unwrap();
+    let first = std::fs::read_dir(books.path()).unwrap().map(|f| f.unwrap().path()).min().unwrap();
     assert!(std::fs::read_dir(books.path()).unwrap().count() > 6);
     let spools = tempfile::tempdir().unwrap();
     let book = nsh_app_image_viewer_nsh::data::archive::Book::open(&first, spools.path())?;
@@ -2312,7 +2326,8 @@ fn the_window_stays_to_tell_of_a_deletion_that_failed() -> Test {
 }
 /// A folder that stays for its notes, so its pictures go one by one, with the
 /// second in use.
-fn half_in_use() -> (tempfile::TempDir, std::fs::File, nsh_app_image_viewer_nsh::data::trash::Plan) {
+fn half_in_use() -> (tempfile::TempDir, std::fs::File, nsh_app_image_viewer_nsh::data::trash::Plan)
+{
     use std::os::windows::fs::OpenOptionsExt;
     bin();
     let dir = tempfile::tempdir().unwrap();
@@ -2410,7 +2425,8 @@ fn a_book_that_could_not_be_deleted_is_read_on_where_it_was() -> Test {
     }
     let mut app = shelf_of(library.path(), "label:5甲")?;
     app.answer_dialogs_myself();
-    for (book, page) in [("label:5甲", "1 / 5"), ("label:7乙", "1 / 7"), ("label:9丙", "1 / 9")] {
+    for (book, page) in [("label:5甲", "1 / 5"), ("label:7乙", "1 / 7"), ("label:9丙", "1 / 9")]
+    {
         app.press("本棚")?;
         open(&mut app, book)?;
         app.wait_for(page)?;
@@ -2420,8 +2436,11 @@ fn a_book_that_could_not_be_deleted_is_read_on_where_it_was() -> Test {
     app.press_key("left")?;
     app.press_key("left")?;
     app.wait_for("4-5 / 7")?;
-    let held =
-        std::fs::OpenOptions::new().read(true).share_mode(1).open(library.path().join("7乙.zip")).unwrap();
+    let held = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(1)
+        .open(library.path().join("7乙.zip"))
+        .unwrap();
     app.press_key("delete")?;
     answer(&mut app, "「7乙」を削除しますか？", "ごみ箱へ移す")?;
     answer(&mut app, "1冊を削除できませんでした", "閉じる")?;
@@ -2599,10 +2618,12 @@ fn the_wheel_stops_at_the_end_until_it_rests() -> Test {
     open(&mut app, "label:1a")?;
     app.wait_for("1 / 2")?;
     app.wait(PAUSE)?;
-    let turn = |app: &mut Headless| app.wheel("label:1 ページ", Point { x: Points(0.), y: Points(60.) });
+    let turn =
+        |app: &mut Headless| app.wheel("label:1 ページ", Point { x: Points(0.), y: Points(60.) });
     turn(&mut app)?;
     app.wait_for("2 / 2")?;
-    let turn = |app: &mut Headless| app.wheel("label:2 ページ", Point { x: Points(0.), y: Points(60.) });
+    let turn =
+        |app: &mut Headless| app.wheel("label:2 ページ", Point { x: Points(0.), y: Points(60.) });
     for _ in 0..5 {
         turn(&mut app)?
     }
@@ -2697,7 +2718,9 @@ fn a_book_that_does_not_open_has_its_neighbours_on_their_sides() -> Test {
     std::fs::write(library.path().join("2b.zip"), "junk").unwrap();
     open(&mut app, "label:2b")?;
     app.wait_for("この本を開けません")?;
-    let x = |app: &Headless, name: &str| app.screen().layout(name).map(|l| l.unwrap().bounds.origin.x.0);
+    let x = |app: &Headless, name: &str| {
+        app.screen().layout(name).map(|l| l.unwrap().bounds.origin.x.0)
+    };
     // Read from right to left the next is on the left.
     assert!(x(&app, "text:次の本")? < x(&app, "text:前の本")?);
     Ok(())
@@ -2708,7 +2731,9 @@ fn the_slider_counts_pages_and_a_key_goes_a_spread_on() -> Test {
     let mut app = shelf_with_keys(&library)?;
     open(&mut app, "label:本 2")?;
     app.wait_for("1 / 9")?;
-    let says = |app: &Headless| app.screen().accessibility(Some("label:ページ")).map(|n| n.and_then(|n| n.value));
+    let says = |app: &Headless| {
+        app.screen().accessibility(Some("label:ページ")).map(|n| n.and_then(|n| n.value))
+    };
     assert_eq!(says(&app)?.as_deref(), Some("1"));
     app.press_key("left")?;
     app.wait_for("2-3 / 9")?;
@@ -2746,7 +2771,8 @@ fn the_slider_dragged_shows_the_spread_under_the_pointer() -> Test {
     let mut app = shelf(&library)?;
     open(&mut app, "label:本 2")?;
     app.wait_for("1 / 9")?;
-    let x = |app: &Headless| app.screen().layout("label:ページ").map(|l| l.unwrap().bounds.origin.x.0);
+    let x =
+        |app: &Headless| app.screen().layout("label:ページ").map(|l| l.unwrap().bounds.origin.x.0);
     let first = x(&app)?;
     app.press_key("end")?;
     app.wait_for("8-9 / 9")?;

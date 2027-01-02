@@ -20,7 +20,10 @@ fn broken_settings_are_told_of_and_kept() -> Result<(), String> {
     let asked = app.pending_dialog().expect("it is told").clone();
     assert_eq!(asked.title.as_deref(), Some("保存されていた設定の一部が壊れていました"));
     let about = asked.message.unwrap_or_default();
-    assert!(about.contains("登録したフォルダと設定") && about.contains("settings.broken"), "{about}");
+    assert!(
+        about.contains("登録したフォルダと設定") && about.contains("settings.broken"),
+        "{about}"
+    );
     assert!(!about.contains("お気に入り"), "{about}");
     press(&mut app, "閉じる")?;
     app.wait_for("漫画のフォルダを登録してください")?;

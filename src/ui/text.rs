@@ -7,16 +7,10 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 
 pub fn body(label: impl IntoReactive<SharedString>) -> Text {
-    text(label)
-        .text_size(px(TEXT))
-        .line_height(px(LINE))
-        .text_color(|| theme().foreground)
+    text(label).text_size(px(TEXT)).line_height(px(LINE)).text_color(|| theme().foreground)
 }
 pub fn caption(label: impl IntoReactive<SharedString>) -> Text {
-    text(label)
-        .text_size(px(SMALL))
-        .line_height(px(LINE))
-        .text_color(|| theme().muted_foreground)
+    text(label).text_size(px(SMALL)).line_height(px(LINE)).text_color(|| theme().muted_foreground)
 }
 /// A name on `lines` lines of `width`. Where it is too long the cut leaves
 /// its volume, or its end if it has none.
@@ -38,7 +32,11 @@ pub(super) fn char_width(c: char) -> f32 {
     }
     KNOWN.with(|k| {
         *k.borrow_mut().entry(c).or_insert_with(|| {
-            nsh_core::element::measure_text(&format!("{TEXT}px system-ui"), c.encode_utf8(&mut [0; 4])).0
+            nsh_core::element::measure_text(
+                &format!("{TEXT}px system-ui"),
+                c.encode_utf8(&mut [0; 4]),
+            )
+            .0
         })
     })
 }

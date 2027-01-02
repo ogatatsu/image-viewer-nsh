@@ -50,7 +50,13 @@ impl Way {
             Self::Left => at.saturating_sub(1),
             Self::Right => (at + 1).min(last),
             Self::Up => at.checked_sub(columns).unwrap_or(at),
-            Self::Down => if at + columns <= last { at + columns } else { at },
+            Self::Down => {
+                if at + columns <= last {
+                    at + columns
+                } else {
+                    at
+                }
+            }
             Self::First => 0,
             Self::Last => last,
             Self::PageUp => at.checked_sub(page()).unwrap_or(at % columns),
@@ -81,9 +87,10 @@ pub fn books(h: Shelf, room: Memo<f32>) -> View {
         // left to make after so many rounds, and never makes it again; mended in
         // longbridge/nsh#9176, after that release).
         .child(
-            when(move || g.count() > 0, move || {
-                when(move || room.get() > 0., move || dynamic(move || g.covers()))
-            })
+            when(
+                move || g.count() > 0,
+                move || when(move || room.get() > 0., move || dynamic(move || g.covers())),
+            )
             .otherwise(move || nothing(h)),
         )
 }
@@ -128,8 +135,9 @@ impl Grid {
         });
         let marked = computed(move || {
             shown.with(|b| {
-                h.chosen
-                    .with(|c| b.iter().filter(|i| c.contains(&i.path)).all(|i| s.is_favorite(&i.path)))
+                h.chosen.with(|c| {
+                    b.iter().filter(|i| c.contains(&i.path)).all(|i| s.is_favorite(&i.path))
+                })
             })
         });
         Self {
@@ -377,7 +385,9 @@ impl Grid {
                     ("ctrl+", true, false),
                     ("ctrl+shift+", true, true),
                 ] {
-                    on_key_with(&format!("{held}{key}"), options, move |_| self.go(way, ctrl, shift))
+                    on_key_with(&format!("{held}{key}"), options, move |_| {
+                        self.go(way, ctrl, shift)
+                    })
                 }
             }
             self.bind(Action::Toggle, |h, item| h.toggle(&item.path));
@@ -415,7 +425,9 @@ impl Grid {
         list(move || self.count(), move |at| CoverCell::new(self, at).view())
             .columns(self.columns.get())
             .keys(move || shown.with(|b| b.iter().map(|i| i.path.clone()).collect::<Vec<_>>()))
-            .estimated_item_size(px(size::COVER * size::COVER_RATIO + size::CELL_TEXT + size::COVER_GAP))
+            .estimated_item_size(px(size::COVER * size::COVER_RATIO
+                + size::CELL_TEXT
+                + size::COVER_GAP))
             .content_padding(px(size::INSET))
             .column_gap(px(size::CELL_GAP))
             .row_gap(px(size::CELL_GAP))
@@ -542,7 +554,9 @@ impl CoverCell {
             flip_favorite: Rc::new(move || self.flip_favorite()),
             favorite_keys: Rc::new(move || s.key_names(Action::ShelfFavorite)),
             width,
-            stop: Rc::new(move || current.get().min(self.g.count().saturating_sub(1)) == at.index()),
+            stop: Rc::new(move || {
+                current.get().min(self.g.count().saturating_sub(1)) == at.index()
+            }),
         }
     }
     fn press(self, e: &PressEvent) {
@@ -588,7 +602,11 @@ impl CoverCell {
                     ui::favorite_label(on).into()
                 },
                 move || {
-                    if untracked(|| self.is_chosen()) { h.flip_chosen() } else { self.flip_favorite() }
+                    if untracked(|| self.is_chosen()) {
+                        h.flip_chosen()
+                    } else {
+                        self.flip_favorite()
+                    }
                 },
             )
             .keys(move || s.key_name(Action::ShelfFavorite))
@@ -602,9 +620,7 @@ impl CoverCell {
             Command::new("名前を変更…", move || self.with(|h, item| h.state.rename(item)))
                 .keys(move || s.key_name(Action::ShelfRename))
                 // Several chosen books cannot have one name.
-                .enabled(move || {
-                    !s.busy.get() && !(self.is_chosen() && h.chosen_shown().len() > 1)
-                })
+                .enabled(move || !s.busy.get() && !(self.is_chosen() && h.chosen_shown().len() > 1))
                 .apart(),
             Command::new("別のフォルダへ移動…", move || self.with(take_away))
                 .keys(move || s.key_name(Action::ShelfMove))

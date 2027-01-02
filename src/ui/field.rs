@@ -2,8 +2,8 @@
 use super::after_focus;
 use super::button::cross;
 use super::icon::{Glyph, icon_of, quiet_icon};
-use super::style::{FAST, PRESS, clear, motion, ring};
 use super::style::size::*;
+use super::style::{FAST, PRESS, clear, motion, ring};
 use super::text::{body, caption};
 use super::tip::tip;
 use nsh_base::{SliderValue, radio, radio_group, slider, theme};
@@ -67,7 +67,10 @@ pub fn page_slider(
         .flex_1()
         .min_w(px(80.))
         .on_touch(move |e: &nsh_core::TouchEvent| {
-            dragging.replace(matches!(e.phase, nsh_core::TouchPhase::Start | nsh_core::TouchPhase::Move));
+            dragging.replace(matches!(
+                e.phase,
+                nsh_core::TouchPhase::Start | nsh_core::TouchPhase::Move
+            ));
         })
         .direction(move || if rtl() { LayoutDirection::Rtl } else { LayoutDirection::Ltr })
         .child(
@@ -183,17 +186,20 @@ pub fn search(
                 .pointer_events(nsh_core::PointerEvents::None)
                 .child(quiet_icon(Glyph::Search)),
         )
-        .child(when(move || value.with(|v| !v.is_empty()), move || {
-            let clear = move || {
-                value.set(String::new());
-                field.focus()
-            };
-            cross("入力を消す", 20., 14., clear)
-                .tooltip(tip(|| "入力を消す（Esc）".into()))
-                .absolute()
-                .right(px(4.))
-                .top(px((CONTROL - 20.) / 2.))
-        }))
+        .child(when(
+            move || value.with(|v| !v.is_empty()),
+            move || {
+                let clear = move || {
+                    value.set(String::new());
+                    field.focus()
+                };
+                cross("入力を消す", 20., 14., clear)
+                    .tooltip(tip(|| "入力を消す（Esc）".into()))
+                    .absolute()
+                    .right(px(4.))
+                    .top(px((CONTROL - 20.) / 2.))
+            },
+        ))
 }
 
 /// A field for a file's name under its label, all of it chosen at first, with
@@ -220,7 +226,11 @@ pub fn name_field(
     let edge = Rc::new(edge);
     let focused = edge.clone();
     // The end is no part of the label a screen reader has for the field.
-    let spoken = if suffix.is_empty() { label.to_owned() } else { format!("{label}（{suffix} は変わりません）") };
+    let spoken = if suffix.is_empty() {
+        label.to_owned()
+    } else {
+        format!("{label}（{suffix} は変わりません）")
+    };
     view().gap_1().child(caption(label).accessibility_elements_hidden(true)).child(
         view()
             .flex_row()
@@ -266,7 +276,11 @@ pub fn field_error(why: &'static str) -> View {
     view()
         .flex_row()
         .gap_2()
-        .child(view().pt(px((LINE - ICON) / 2.)).child(icon_of(Glyph::Alert, ICON, || theme().destructive)))
+        .child(
+            view()
+                .pt(px((LINE - ICON) / 2.))
+                .child(icon_of(Glyph::Alert, ICON, || theme().destructive)),
+        )
         .child(
             caption(why)
                 .text_color(|| theme().destructive)

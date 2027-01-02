@@ -12,7 +12,8 @@ fn the_key_pressed_again_does_not_pile_up_scans() -> Result<(), String> {
     let (_, begun) = SLOWLY.get_or_init(|| (Duration::from_millis(1500), AtomicUsize::new(0)));
     let begun = || begun.load(Ordering::Relaxed);
     let (data, library) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-    let book = |n: usize| std::fs::write(library.path().join(format!("本 {n}.zip")), "junk").unwrap();
+    let book =
+        |n: usize| std::fs::write(library.path().join(format!("本 {n}.zip")), "junk").unwrap();
     book(1);
     keep_data_with(data.path(), library.path());
     let mut app = start();

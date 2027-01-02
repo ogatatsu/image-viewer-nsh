@@ -19,13 +19,20 @@ fn settings_that_could_not_be_read_are_not_written_over() -> Result<(), String> 
     let before = std::fs::read(&path).unwrap();
     // What the last run knew of the books, and a thumbnail.
     let cache = dir.path().join("cache");
-    let book = Item { path: "D:\\漫画\\本 1.zip".into(), name: "本 1".into(), modified: 1, size: 1, cover: 0 };
+    let book = Item {
+        path: "D:\\漫画\\本 1.zip".into(),
+        name: "本 1".into(),
+        modified: 1,
+        size: 1,
+        cover: 0,
+    };
     // One that is a folder of pictures: it may be a registered one.
     let own = tempfile::tempdir().unwrap();
     let pictures = own.path().join("写真");
     std::fs::create_dir(&pictures).unwrap();
     std::fs::write(pictures.join("1.jpg"), "x").unwrap();
-    let folder = Item { path: pictures.clone(), name: "写真".into(), modified: 1, size: 1, cover: 0 };
+    let folder =
+        Item { path: pictures.clone(), name: "写真".into(), modified: 1, size: 1, cover: 0 };
     let bin = tempfile::tempdir().unwrap();
     STAND_IN.get_or_init(|| bin.path().to_owned());
     store::save(&cache.join("shelf.json"), &vec![book, folder]);

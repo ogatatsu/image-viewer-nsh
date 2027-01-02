@@ -38,10 +38,7 @@ pub fn pair(sizes: &[Size], double: bool, cover_alone: bool) -> Vec<Spread> {
             || wide(sizes[i])
             || i + 1 == sizes.len()
             || wide(sizes[i + 1]);
-        out.push(Spread {
-            first: i,
-            second: (!alone).then_some(i + 1),
-        });
+        out.push(Spread { first: i, second: (!alone).then_some(i + 1) });
         i += if alone { 1 } else { 2 };
     }
     out
@@ -71,10 +68,8 @@ pub fn place(spread: Spread, sizes: &[Size], area: (u32, u32), rtl: bool) -> Vec
     }
     let total: f64 = pages.iter().map(|p| aspect(*p)).sum();
     let height = (area.1 as f64).min(area.0 as f64 / total).max(1.);
-    let widths: Vec<u32> = pages
-        .iter()
-        .map(|p| ((height * aspect(*p)).round() as u32).max(1))
-        .collect();
+    let widths: Vec<u32> =
+        pages.iter().map(|p| ((height * aspect(*p)).round() as u32).max(1)).collect();
     let h = height.round() as u32;
     let mut x = area.0.saturating_sub(widths.iter().sum()) / 2;
     let y = area.1.saturating_sub(h) / 2;
@@ -95,10 +90,7 @@ mod tests {
     const TALL: Size = Some((700, 1000));
     const WIDE: Size = Some((1400, 1000));
     fn shape(sizes: &[Size], double: bool, cover: bool) -> Vec<Vec<usize>> {
-        pair(sizes, double, cover)
-            .into_iter()
-            .map(|s| s.pages().collect())
-            .collect()
+        pair(sizes, double, cover).into_iter().map(|s| s.pages().collect()).collect()
     }
     #[test]
     fn cover_alone_shifts_the_pairs() {

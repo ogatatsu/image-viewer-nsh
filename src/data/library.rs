@@ -215,10 +215,19 @@ mod tests {
             std::fs::create_dir_all(p.parent().unwrap()).unwrap();
             std::fs::write(p, "x").unwrap();
         };
-        for p in ["a.zip", "s/第1巻.cbz", "s/v2/1.jpg", "s/v2/2.jpg", "s/notes.txt", "t/x.txt", "$Recycle.Bin/S-1-5/$R1.zip"] {
+        for p in [
+            "a.zip",
+            "s/第1巻.cbz",
+            "s/v2/1.jpg",
+            "s/v2/2.jpg",
+            "s/notes.txt",
+            "t/x.txt",
+            "$Recycle.Bin/S-1-5/$R1.zip",
+        ] {
             at(p);
         }
-        let mut names: Vec<_> = scan(dir.path()).unwrap().items.into_iter().map(|i| i.name).collect();
+        let mut names: Vec<_> =
+            scan(dir.path()).unwrap().items.into_iter().map(|i| i.name).collect();
         names.sort();
         assert_eq!(names, ["a", "v2", "第1巻"]);
         assert!(scan(dir.path()).unwrap().unread.is_empty());
@@ -227,15 +236,20 @@ mod tests {
     #[test]
     fn the_sum_reads_only_what_the_scan_did_not_tell_and_ends() {
         let dir = tempfile::tempdir().unwrap();
-        let book = |name: &str, size, cover| {
-            Item { path: dir.path().join(name), name: name.into(), modified: 0, size, cover }
+        let book = |name: &str, size, cover| Item {
+            path: dir.path().join(name),
+            name: name.into(),
+            modified: 0,
+            size,
+            cover,
         };
         std::fs::write(dir.path().join("c.rar"), [0; 30]).unwrap();
         // A folder of pictures, called as an archive is.
         std::fs::create_dir(dir.path().join("d.zip")).unwrap();
         std::fs::write(dir.path().join("d.zip/1.jpg"), [0; 400]).unwrap();
         // The first two are not there to be read.
-        let books = [book("a.zip", 1, 0), book("b.cbr", 2, 0), book("c.rar", 9, 0), book("d.zip", 9, 7)];
+        let books =
+            [book("a.zip", 1, 0), book("b.cbr", 2, 0), book("c.rar", 9, 0), book("d.zip", 9, 7)];
         assert_eq!(bytes(&books, &AtomicBool::new(false)), Some(433));
         assert_eq!(bytes(&books, &AtomicBool::new(true)), None);
     }
@@ -278,7 +292,9 @@ mod tests {
     fn the_books_beside_one_are_those_of_its_folder() {
         let dir = tempfile::tempdir().unwrap();
         let at = |p: &str| dir.path().join(p);
-        for p in ["10.zip", "2.cbz", "3/1.jpg", "4/x.zip", "5.txt", "cover.jpg", "$Recycle.Bin/1.jpg"] {
+        for p in
+            ["10.zip", "2.cbz", "3/1.jpg", "4/x.zip", "5.txt", "cover.jpg", "$Recycle.Bin/1.jpg"]
+        {
             std::fs::create_dir_all(at(p).parent().unwrap()).unwrap();
             std::fs::write(at(p), "x").unwrap();
         }
@@ -295,13 +311,16 @@ mod tests {
         let rar = crate::data::trash::tests::rar;
         let dir = tempfile::tempdir().unwrap();
         for (name, part) in [
-            ("x.part1.rar", Some(0)), ("x.part2.rar", Some(1)),
-            ("y.part1.rar", None), ("y.part2.rar", None),
+            ("x.part1.rar", Some(0)),
+            ("x.part2.rar", Some(1)),
+            ("y.part1.rar", None),
+            ("y.part2.rar", None),
         ] {
             std::fs::write(dir.path().join(name), rar(part)).unwrap();
         }
         std::fs::write(dir.path().join("z.part2.rar"), "cut off").unwrap();
-        let mut names: Vec<_> = scan(dir.path()).unwrap().items.into_iter().map(|i| i.name).collect();
+        let mut names: Vec<_> =
+            scan(dir.path()).unwrap().items.into_iter().map(|i| i.name).collect();
         names.sort();
         assert_eq!(names, ["x.part1", "y.part1", "y.part2"]);
     }
@@ -331,7 +350,12 @@ mod tests {
         }
         let hold = |p: &Path| {
             let mut options = std::fs::OpenOptions::new();
-            options.read(true).share_mode(0).custom_flags(FILE_FLAG_BACKUP_SEMANTICS).open(p).unwrap()
+            options
+                .read(true)
+                .share_mode(0)
+                .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+                .open(p)
+                .unwrap()
         };
         let held = hold(&sub);
         let found = scan(dir.path()).unwrap();

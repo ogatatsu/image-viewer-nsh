@@ -1,8 +1,8 @@
 //! The tabs of the strip.
 use super::button::cross;
 use super::icon::{Glyph, quiet_icon};
-use super::style::{FAST, clear, motion, pressed_bg, ring, selected_bg};
 use super::style::size::*;
+use super::style::{FAST, clear, motion, pressed_bg, ring, selected_bg};
 use super::text::name_text;
 use super::tip::tip;
 use nsh_base::theme;
@@ -11,7 +11,8 @@ use std::rc::Rc;
 
 /// Those that say something, with `gap` between them.
 fn joined(parts: &[SharedString], gap: &str) -> SharedString {
-    let parts: Vec<&str> = parts.iter().map(|p| p.as_ref()).filter(|p: &&str| !p.is_empty()).collect();
+    let parts: Vec<&str> =
+        parts.iter().map(|p| p.as_ref()).filter(|p: &&str| !p.is_empty()).collect();
     parts.join(gap).into()
 }
 /// What tells a tab from the others.
@@ -45,7 +46,11 @@ pub fn strip_tab(
     let middle = close.clone();
     let spoken = move || -> SharedString {
         let (keys, at) = (close_keys(), if alike() { place() } else { "".into() });
-        let keys = if fixed || keys.is_empty() { "".into() } else { format!("{keys} で閉じます").into() };
+        let keys = if fixed || keys.is_empty() {
+            "".into()
+        } else {
+            format!("{keys} で閉じます").into()
+        };
         joined(&[at, page(), keys], "、")
     };
     let pill = view()

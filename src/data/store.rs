@@ -28,7 +28,14 @@ pub struct Settings {
 }
 impl Default for Settings {
     fn default() -> Self {
-        Self { folders: vec![], sort: Sort::Name, double: true, rtl: true, details: true, keys: Default::default() }
+        Self {
+            folders: vec![],
+            sort: Sort::Name,
+            double: true,
+            rtl: true,
+            details: true,
+            keys: Default::default(),
+        }
     }
 }
 /// How a book is read, and when it last was.
@@ -104,7 +111,8 @@ pub fn load<T: DeserializeOwned + Default>(path: &Path) -> Result<T, Trouble> {
         Err(e) => {
             log::warn!("{}: {e}", path.display());
             // Beside those of earlier times, not over them.
-            let mut names = std::iter::once("broken".into()).chain((2..).map(|n| format!("broken{n}")));
+            let mut names =
+                std::iter::once("broken".into()).chain((2..).map(|n| format!("broken{n}")));
             let aside = names.by_ref().map(|n| path.with_extension(n)).find(|p| !p.exists());
             let aside = aside.ok_or(Trouble::Held)?;
             std::fs::rename(path, &aside).map_err(|_| Trouble::Held)?;
@@ -180,7 +188,6 @@ fn replace(path: &Path, bytes: &[u8], flush: bool) -> io::Result<()> {
     drop(file);
     std::fs::rename(&part, path)
 }
-
 
 #[cfg(test)]
 mod tests {

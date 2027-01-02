@@ -1,7 +1,7 @@
 //! Rows of lists.
 use super::icon::{Glyph, quiet_icon};
-use super::style::{FAST, clear, motion, pressed_bg, ring, selected_bg};
 use super::style::size::*;
+use super::style::{FAST, clear, motion, pressed_bg, ring, selected_bg};
 use super::text::{body, caption};
 use nsh_base::{ButtonElement, button, theme};
 use nsh_core::prelude::*;
@@ -52,7 +52,11 @@ pub fn place_row(
 ) -> ButtonElement {
     button()
         .accessibility_label(name.clone())
-        .accessibility_description(if note.is_empty() { path.clone() } else { format!("{note}、{path}") })
+        .accessibility_description(if note.is_empty() {
+            path.clone()
+        } else {
+            format!("{note}、{path}")
+        })
         .w_full()
         .h(px(ROW_TALL))
         .px_2()

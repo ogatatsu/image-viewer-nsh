@@ -6,8 +6,7 @@ use windows::Win32::System::Time::{FileTimeToSystemTime, SystemTimeToTzSpecificL
 pub fn local(seconds: u64) -> Option<String> {
     // Windows counts 100 nanoseconds from 1601.
     let ticks = seconds.checked_add(11_644_473_600)?.checked_mul(10_000_000)?;
-    let file =
-        FILETIME { dwLowDateTime: ticks as u32, dwHighDateTime: (ticks >> 32) as u32 };
+    let file = FILETIME { dwLowDateTime: ticks as u32, dwHighDateTime: (ticks >> 32) as u32 };
     let (mut utc, mut here) = (SYSTEMTIME::default(), SYSTEMTIME::default());
     // SAFETY: conversions between local structures.
     unsafe {

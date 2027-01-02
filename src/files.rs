@@ -7,8 +7,8 @@ use crate::data::library;
 use crate::data::naming;
 use crate::state::{Naming, Notice, Pick, State};
 use crate::ui::{self, Glyph};
-use nsh_core::prelude::*;
 use nsh_core::keymap::When;
+use nsh_core::prelude::*;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -36,8 +36,9 @@ pub fn picker(s: State, pick: Pick) -> impl IntoElement {
             (folder, note, element_ref())
         })
         .collect();
-    let open: Rc<Vec<ElementRef>> =
-        Rc::new(folders.iter().filter(|(_, note, _)| note.is_empty()).map(|(_, _, r)| *r).collect());
+    let open: Rc<Vec<ElementRef>> = Rc::new(
+        folders.iter().filter(|(_, note, _)| note.is_empty()).map(|(_, _, r)| *r).collect(),
+    );
     let current = signal(0usize);
     for (i, row) in open.iter().enumerate() {
         row.on_focus_in(move || current.set(i))
@@ -50,7 +51,8 @@ pub fn picker(s: State, pick: Pick) -> impl IntoElement {
     for (key, by) in [("up", -1), ("down", 1)] {
         let open = open.clone();
         on_key_with(key, options, move |_| {
-            let to = current.get_untracked().saturating_add_signed(by).min(open.len().saturating_sub(1));
+            let to =
+                current.get_untracked().saturating_add_signed(by).min(open.len().saturating_sub(1));
             if let Some(row) = open.get(to) {
                 row.focus()
             }
@@ -72,9 +74,12 @@ pub fn picker(s: State, pick: Pick) -> impl IntoElement {
         title,
         close,
         view().gap_0p5().children(rows),
-        ui::foot()
-            .child(ui::caption(hint).flex_1())
-            .child(ui::text_button("キャンセル", None, false, close)),
+        ui::foot().child(ui::caption(hint).flex_1()).child(ui::text_button(
+            "キャンセル",
+            None,
+            false,
+            close,
+        )),
     )
 }
 
@@ -88,7 +93,8 @@ pub fn namer(s: State, n: Naming) -> impl IntoElement {
     let end = suffix.clone();
     let name = computed(move || typed.with(|t| naming::whole(t, &end, is_folder)));
     let old = format!("{title}{suffix}");
-    let same = computed(move || typed.with(|t| *t == title) || name.with(|n| n.as_ref() == Ok(&old)));
+    let same =
+        computed(move || typed.with(|t| *t == title) || name.with(|n| n.as_ref() == Ok(&old)));
     let ready = computed(move || !same.get() && !looking.get() && name.with(|n| n.is_ok()));
     // Nothing is wrong yet with a name just cleared to write another.
     let wrong = computed(move || {
@@ -153,24 +159,27 @@ pub fn cards(s: State) -> impl IntoElement {
     ui::corner(move || s.active.get().is_some())
         .child(when(late, move || progress(s)))
         // At once if the window waits for it.
-        .child(when(move || at_bin.get() && (slow.get() || s.closing.get()), move || {
-            dynamic(move || {
-                let many = s.deleting.get_untracked();
-                let mut text = if s.restoring.get_untracked() {
-                    format!("{many}冊をごみ箱から戻しています。")
-                } else {
-                    format!("{many}冊をごみ箱へ移しています。")
-                };
-                if s.closing.get() {
-                    text += "終わると閉じます。"
-                }
-                ui::card(|| false, Some(text.clone())).child(
-                    ui::card_row()
-                        .child(ui::spinning(|| true))
-                        .child(ui::body(text).flex_1().min_w_0()),
-                )
-            })
-        }))
+        .child(when(
+            move || at_bin.get() && (slow.get() || s.closing.get()),
+            move || {
+                dynamic(move || {
+                    let many = s.deleting.get_untracked();
+                    let mut text = if s.restoring.get_untracked() {
+                        format!("{many}冊をごみ箱から戻しています。")
+                    } else {
+                        format!("{many}冊をごみ箱へ移しています。")
+                    };
+                    if s.closing.get() {
+                        text += "終わると閉じます。"
+                    }
+                    ui::card(|| false, Some(text.clone())).child(
+                        ui::card_row()
+                            .child(ui::spinning(|| true))
+                            .child(ui::body(text).flex_1().min_w_0()),
+                    )
+                })
+            },
+        ))
         .child(dynamic(move || s.notice.get().map(|n| notice(s, n))))
         .child(when(s.tell_unsaved, move || unsaved(s)))
 }
@@ -185,10 +194,15 @@ fn unsaved(s: State) -> impl IntoElement {
                 .child(ui::tool(ui::Tool::new("知らせを閉じる", Glyph::Close), hide)),
         )
         // It comes back if that fails too.
-        .child(ui::card_row().child(ui::text_button("もう一度保存", None, false, move || {
-            hide();
-            s.save()
-        })))
+        .child(ui::card_row().child(ui::text_button(
+            "もう一度保存",
+            None,
+            false,
+            move || {
+                hide();
+                s.save()
+            },
+        )))
 }
 /// Whether `on` has lasted a while. Most moves and deletions are over before.
 fn overdue(on: Memo<bool>) -> Signal<bool> {
@@ -242,9 +256,11 @@ fn progress(s: State) -> impl IntoElement {
                 })),
         )
         .child(ui::caption(move || now().map(|p| p.name).unwrap_or_default()).truncate())
-        .children((!s.is_renaming()).then(|| {
-            ui::progress("移動の進み具合", move || now().map_or(0., |p| p.done))
-        }))
+        .children(
+            (!s.is_renaming()).then(|| {
+                ui::progress("移動の進み具合", move || now().map_or(0., |p| p.done))
+            }),
+        )
 }
 fn notice(s: State, n: Notice) -> impl IntoElement {
     /// How long it stays while nobody is at it.
@@ -321,7 +337,9 @@ pub fn history(s: State) -> impl IntoElement {
             }))
         });
     });
-    let count = computed(move || entries.with(|e| e.as_ref().map_or(0, |e| e.as_ref().map_or(0, |e| e.len()))));
+    let count = computed(move || {
+        entries.with(|e| e.as_ref().map_or(0, |e| e.as_ref().map_or(0, |e| e.len())))
+    });
     let close = move || s.history_open.set(false);
     let clear = move || {
         spawn(async move {
@@ -342,19 +360,23 @@ pub fn history(s: State) -> impl IntoElement {
         });
     };
     let rows = move || {
-        list(move || count.get(), move |at| {
-            let entry = computed(move || {
-                entries.with(|e| e.as_ref()?.as_ref().ok()?.get(at.index()).cloned())
-            });
-            row(entry)
-        })
+        list(
+            move || count.get(),
+            move |at| {
+                let entry = computed(move || {
+                    entries.with(|e| e.as_ref()?.as_ref().ok()?.get(at.index()).cloned())
+                });
+                row(entry)
+            },
+        )
         .estimated_item_size(px(76.))
         .label("ファイル操作の履歴")
         .test_id("history")
         .flex_1()
     };
     let none = move || {
-        dynamic(move || match entries.get() {
+        dynamic(move || {
+            match entries.get() {
             None => view().flex_1().into_element(),
             Some(Ok(_)) => ui::empty(
                 Glyph::History,
@@ -370,6 +392,7 @@ pub fn history(s: State) -> impl IntoElement {
                 vec![],
             )
             .into_element(),
+        }
         })
     };
     ui::list_dialog(
@@ -377,7 +400,10 @@ pub fn history(s: State) -> impl IntoElement {
         close,
         view().flex_1().min_h_0().child(when(move || count.get() > 0, rows).otherwise(none)),
         ui::foot()
-            .child(ui::text_button("履歴を消す…", None, false, clear).disabled(move || count.get() == 0))
+            .child(
+                ui::text_button("履歴を消す…", None, false, clear)
+                    .disabled(move || count.get() == 0),
+            )
             .child(view().flex_1())
             .child(ui::text_button("閉じる", None, false, close)),
     )
@@ -386,7 +412,8 @@ fn row(entry: Memo<Option<Entry>>) -> View {
     let of = move |show: fn(&Entry) -> String| -> SharedString {
         entry.with(|e| e.as_ref().map(show).unwrap_or_default()).into()
     };
-    let folder = |p: &PathBuf| p.parent().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
+    let folder =
+        |p: &PathBuf| p.parent().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
     ui::log_row(
         move || {
             entry.with(|e| match e {
@@ -411,15 +438,15 @@ fn row(entry: Memo<Option<Entry>>) -> View {
                     return format!("名前を「{}」に{what}", library::name(to));
                 }
                 match (e.act, &e.why) {
-                (Act::Move, None) => "移動しました",
-                (Act::Move, Some(_)) => "移動できませんでした",
-                (Act::Undo, None) => "元の場所へ戻しました",
-                (Act::Undo, Some(_)) => "元の場所へ戻せませんでした",
-                (Act::Delete, None) => "ごみ箱へ移しました",
-                (Act::Delete, Some(_)) => "削除できませんでした",
-                (Act::Restore, None) => "ごみ箱から元の場所へ戻しました",
-                (Act::Restore, Some(_)) => "ごみ箱から戻せませんでした",
-                (Act::Rename | Act::Unname, _) => "名前を変更しました",
+                    (Act::Move, None) => "移動しました",
+                    (Act::Move, Some(_)) => "移動できませんでした",
+                    (Act::Undo, None) => "元の場所へ戻しました",
+                    (Act::Undo, Some(_)) => "元の場所へ戻せませんでした",
+                    (Act::Delete, None) => "ごみ箱へ移しました",
+                    (Act::Delete, Some(_)) => "削除できませんでした",
+                    (Act::Restore, None) => "ごみ箱から元の場所へ戻しました",
+                    (Act::Restore, Some(_)) => "ごみ箱から戻せませんでした",
+                    (Act::Rename | Act::Unname, _) => "名前を変更しました",
                 }
                 .into()
             })
@@ -429,7 +456,9 @@ fn row(entry: Memo<Option<Entry>>) -> View {
             entry.with(|e| {
                 let Some(e) = e else { return "".into() };
                 match &e.to {
-                    Some(to) if !matches!(e.act, Act::Rename | Act::Unname) => format!("{}\n→ {}", folder(&e.from), folder(to)).into(),
+                    Some(to) if !matches!(e.act, Act::Rename | Act::Unname) => {
+                        format!("{}\n→ {}", folder(&e.from), folder(to)).into()
+                    }
                     _ => folder(&e.from).into(),
                 }
             })

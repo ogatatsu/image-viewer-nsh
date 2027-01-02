@@ -17,20 +17,16 @@ mod strip;
 mod tab;
 mod ui;
 
-use nsh_core::desktop::{
-    QuitMode, TitleBarOptions, TitleBarStyle, WindowAttributes, WindowMode,
-};
+use nsh_core::desktop::{QuitMode, TitleBarOptions, TitleBarStyle, WindowAttributes, WindowMode};
 use nsh_core::element::FileDropEvent;
-use nsh_core::element::desktop::{
-    WindowRef, current_window, launch, set_quit_mode, window,
-};
+use nsh_core::element::desktop::{WindowRef, current_window, launch, set_quit_mode, window};
 use nsh_core::prelude::*;
 use nsh_core::single_instance::SecondInstance;
 use state::{Edge, State, Tab};
-use tab::Shelf;
-use std::path::{Path, PathBuf};
 use std::cell::Cell;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use tab::Shelf;
 use ui::size;
 
 #[native_module("image-viewer-nsh/native")]
@@ -53,9 +49,11 @@ mod tests {
     use super::*;
     #[test]
     fn files_given_are_named_as_on_the_shelf() {
-        for (given, path) in
-            [(r"..\本.zip", r"C:\読む\本.zip"), ("D:/漫画/", r"D:\漫画"), (r"\棚\.\巻", r"C:\棚\巻")]
-        {
+        for (given, path) in [
+            (r"..\本.zip", r"C:\読む\本.zip"),
+            ("D:/漫画/", r"D:\漫画"),
+            (r"\棚\.\巻", r"C:\棚\巻"),
+        ] {
             let path = Path::new(path).as_os_str();
             assert_eq!(whole(&Path::new(r"C:\読む\今").join(given)).as_os_str(), path);
         }
@@ -314,11 +312,7 @@ fn content(s: State) -> impl IntoElement {
         )
         // The books reach under the strip, which leaves them the whole
         // screen in full screen.
-        .child(each(
-            s.tabs,
-            |t: &Tab| t.id,
-            move |t, _| reader::book_view(s, t.get_untracked()),
-        ))
+        .child(each(s.tabs, |t: &Tab| t.id, move |t, _| reader::book_view(s, t.get_untracked())))
         .child(files::cards(s))
         .child(ui::drop_wash(move || dragged.get(), move || invite.get().into()))
         .child(when(s.keys_open, move || {

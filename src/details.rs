@@ -22,17 +22,15 @@ pub fn details(h: Shelf) -> View {
     // The chosen books are what the bar's buttons act on, not the one in
     // focus: the panel tells of them, of several together.
     let chosen = computed(move || if h.choosing.get() { h.chosen_shown() } else { vec![] });
-    let several =
-        computed(move || chosen.with(|c| if c.len() > 1 { c.clone() } else { vec![] }));
+    let several = computed(move || chosen.with(|c| if c.len() > 1 { c.clone() } else { vec![] }));
     let book = computed(move || match chosen.with(|c| c.first().cloned()) {
         Some(one) => Some(one),
         None => h.focused.get(),
     });
     let one = One { h, book, facts: facts_of(book) };
     ui::side_panel("詳細").child(
-        when(move || several.with(|b| b.len() > 1), move || together(several)).otherwise(move || {
-            when(move || book.with(|i| i.is_some()), move || one.view())
-        }),
+        when(move || several.with(|b| b.len() > 1), move || together(several))
+            .otherwise(move || when(move || book.with(|i| i.is_some()), move || one.view())),
     )
 }
 /// Read from the file itself, a moment after the focus rests on it.
@@ -113,9 +111,10 @@ impl One {
                 },
                 move || self.with(|path| s.flip_favorite(&path)),
             ))
-            .child(ui::tool(Tool::new("エクスプローラーで表示", Glyph::Folder), move || {
-                self.with(|path| s.reveal(path))
-            }))
+            .child(ui::tool(
+                Tool::new("エクスプローラーで表示", Glyph::Folder),
+                move || self.with(|path| s.reveal(path)),
+            ))
     }
     /// What waits for the file says so quietly.
     fn known(self, show: fn(&Facts) -> String) -> SharedString {
@@ -184,7 +183,9 @@ fn together(books: Memo<Vec<Item>>) -> View {
     });
     view()
         .gap_3()
-        .child(ui::heading(move || SharedString::from(format!("選んだ{}冊", books.with(|b| b.len())))))
+        .child(ui::heading(move || {
+            SharedString::from(format!("選んだ{}冊", books.with(|b| b.len())))
+        }))
         .child(ui::fact("合計サイズ", move || match total.get() {
             None => "…".into(),
             Some(None) => "読み取れません".into(),

@@ -61,7 +61,9 @@ fn is_device(name: &str) -> bool {
         return true;
     }
     let number = first.strip_prefix("COM").or_else(|| first.strip_prefix("LPT"));
-    number.is_some_and(|n| matches!(n, "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"))
+    number.is_some_and(|n| {
+        matches!(n, "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³")
+    })
 }
 
 #[cfg(test)]
@@ -89,7 +91,9 @@ mod tests {
         assert_eq!(whole("第1巻", ".part1.rar", false).as_deref(), Ok("第1巻.part1.rar"));
         assert_eq!(whole("CONAN", ".zip", false).as_deref(), Ok("CONAN.zip"));
         assert_eq!(whole("Vol.2", "", true).as_deref(), Ok("Vol.2"));
-        for title in ["", "  ", "a/b", "a\\b", "何?", "a\tb", "con", "LPT1.x", "com¹", &"長".repeat(252)] {
+        for title in
+            ["", "  ", "a/b", "a\\b", "何?", "a\tb", "con", "LPT1.x", "com¹", &"長".repeat(252)]
+        {
             assert!(whole(title, ".zip", false).is_err(), "{title}");
         }
         for title in ["...", "a.viewer-part", "$recycle.bin", "nul"] {

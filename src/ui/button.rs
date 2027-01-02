@@ -1,8 +1,8 @@
 //! Buttons.
 use super::icon::{Glyph, icon, icon_of};
 use super::progress::spinning;
-use super::style::{FAST, PRESS, clear, motion, ring, selected_bg};
 use super::style::size::*;
+use super::style::{FAST, PRESS, clear, motion, ring, selected_bg};
 use super::text::body;
 use super::tip::{tip, with_keys};
 use nsh_base::{ButtonElement, button, theme};
@@ -59,7 +59,11 @@ pub fn text_button(
         .bg(move || if primary { theme().primary } else { theme().muted })
         .hover(move |s| {
             s.bg(move || {
-                if primary { theme().primary.opacity(0.88) } else { theme().foreground.opacity(0.1) }
+                if primary {
+                    theme().primary.opacity(0.88)
+                } else {
+                    theme().foreground.opacity(0.1)
+                }
             })
         })
         .on_press(press)

@@ -1,6 +1,6 @@
 //! What is said over the window without a question.
-use super::style::{FAST, MEDIUM, clear, motion, pressed_bg, surface};
 use super::style::size::*;
+use super::style::{FAST, MEDIUM, clear, motion, pressed_bg, surface};
 use super::text::{body, caption, char_width, name_text};
 use nsh_base::{button, theme};
 use nsh_core::prelude::*;
@@ -17,7 +17,10 @@ pub fn corner(over_bar: impl Fn() -> bool + 'static) -> View {
 }
 /// Something said over the window without a question. `spoken` is read out
 /// as it shows; it fades while `leaving`.
-pub fn card(leaving: impl Fn() -> bool + 'static, spoken: Option<String>) -> nsh_base::ToastElement {
+pub fn card(
+    leaving: impl Fn() -> bool + 'static,
+    spoken: Option<String>,
+) -> nsh_base::ToastElement {
     use nsh_base::ToastTransitionStatus as Status;
     surface(nsh_base::toast())
         .role(Some(AccessibilityRole::Status))
@@ -68,10 +71,9 @@ pub fn offer(
             .on_mouse_enter(move |_: &MouseEvent| over(true))
             .on_mouse_leave(move |_: &MouseEvent| over(false))
             .child(
-                view()
-                    .flex_row()
-                    .child(body(label).flex_none())
-                    .child(name_text(move || name.clone().into(), move || room, 1).flex_1().min_w_0()),
+                view().flex_row().child(body(label).flex_none()).child(
+                    name_text(move || name.clone().into(), move || room, 1).flex_1().min_w_0(),
+                ),
             )
             .child(caption(how)),
     ))
@@ -80,7 +82,10 @@ pub fn offer(
 pub fn no_more(text: &'static str) -> View {
     // As wide as what it says, with its border.
     let width = text.chars().map(char_width).sum::<f32>().ceil() + 2. * INSET + 4.;
-    low(card(|| false, Some(text.into())).max_w(px(width)).self_center().child(body(text).text_center()))
+    low(card(|| false, Some(text.into()))
+        .max_w(px(width))
+        .self_center()
+        .child(body(text).text_center()))
 }
 fn low(card: impl IntoElement) -> View {
     view()

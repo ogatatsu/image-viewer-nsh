@@ -6,14 +6,6 @@ mod notice;
 mod save;
 mod tabs;
 
-pub use moves::{Naming, Pick, Progress};
-pub use notice::{Notice, listed};
-pub use tabs::{Ends, Tab, invitation};
-use books::Scan;
-use delete::Deletion;
-use moves::Move;
-use save::{Troubles, dirs};
-use tabs::Closed;
 use crate::ask;
 use crate::data::archive;
 use crate::data::history::Log;
@@ -25,15 +17,23 @@ use crate::data::thumbs::Thumbs;
 use crate::keys::Changes;
 use crate::reader::Reader;
 use crate::tab::Shelf;
+use books::Scan;
+use delete::Deletion;
+use moves::Move;
+pub use moves::{Naming, Pick, Progress};
+pub use notice::{Notice, listed};
 use nsh_core::desktop::WindowMode;
 use nsh_core::element::Stored;
 use nsh_core::prelude::*;
+use save::{Troubles, dirs};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::atomic::AtomicU64;
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
+use tabs::Closed;
+pub use tabs::{Ends, Tab, invitation};
 
 /// Which books a shelf shows.
 #[derive(Debug, Clone, PartialEq)]
@@ -289,11 +289,21 @@ impl State {
             let (path, went, title, about) = match what {
                 Outside::Open(path) => {
                     let went = open_path(path.clone()).await;
-                    (path, went, "を標準のアプリで開けませんでした", "この種類のファイルを開くアプリが決まっていないか、ファイルが移動された可能性があります。")
+                    (
+                        path,
+                        went,
+                        "を標準のアプリで開けませんでした",
+                        "この種類のファイルを開くアプリが決まっていないか、ファイルが移動された可能性があります。",
+                    )
                 }
                 Outside::Reveal(path) => {
                     let went = show_place(path.clone()).await;
-                    (path, went, "の場所を表示できませんでした", "ドライブが接続されていないか、フォルダが移動された可能性があります。")
+                    (
+                        path,
+                        went,
+                        "の場所を表示できませんでした",
+                        "ドライブが接続されていないか、フォルダが移動された可能性があります。",
+                    )
                 }
             };
             let Err(e) = went else { continue };
@@ -320,7 +330,9 @@ impl State {
     }
     /// A dialog of the app's own has the keyboard: no shortcut runs.
     pub fn in_dialog(self) -> bool {
-        self.keys_open.get() || self.history_open.get() || self.picking.with(|p| p.is_some())
+        self.keys_open.get()
+            || self.history_open.get()
+            || self.picking.with(|p| p.is_some())
             || self.naming.with(|n| n.is_some())
     }
     /// Opens a book in the app Windows has for its kind of file; a folder

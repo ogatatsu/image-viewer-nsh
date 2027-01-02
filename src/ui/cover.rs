@@ -1,8 +1,10 @@
 //! A cover on the shelf.
 use super::button::favorite_label;
 use super::icon::{Glyph, icon_of};
-use super::style::{FAST, MEDIUM, PRESS, favorite_ink, mark_bg, motion, on_mark, opened_bg, ring, unmarked};
 use super::style::size::*;
+use super::style::{
+    FAST, MEDIUM, PRESS, favorite_ink, mark_bg, motion, on_mark, opened_bg, ring, unmarked,
+};
 use super::text::{caption, name_text};
 use super::tip::{tip, with_keys};
 use nsh_base::{ButtonElement, button, theme};
@@ -62,10 +64,7 @@ pub fn cover(c: Cover, handle: &ElementRef) -> View {
         .active(|s| s.scale(PRESS))
         // After a click too: it says which book the keys act on.
         .focus(|s| {
-            ring(s)
-                .outline_offset(px(4.))
-                .outline_color(|| theme().foreground)
-                .rounded(px(RADIUS))
+            ring(s).outline_offset(px(4.)).outline_color(|| theme().foreground).rounded(px(RADIUS))
         })
         .child(
             view()
@@ -117,12 +116,11 @@ pub fn cover(c: Cover, handle: &ElementRef) -> View {
                 .child(choice(chosen))
                 .child(when(move || opened(), opened_badge)),
         )
-        .child(
-            view()
-                .h(px(CELL_TEXT))
-                .w_full()
-                .child(name_text(move || title(), move || width.get(), 2)),
-        )
+        .child(view().h(px(CELL_TEXT)).w_full().child(name_text(
+            move || title(),
+            move || width.get(),
+            2,
+        )))
 }
 
 const OPENED: &str = "開いています";
@@ -177,9 +175,7 @@ fn star(
             if c1() { nsh_core::PointerEvents::None } else { nsh_core::PointerEvents::Auto }
         })
         .opacity(move || if on1() { 1f32 } else { 0. })
-        .group_hover(move |s| {
-            s.opacity(move || if on2() || !c2() { 1f32 } else { 0. })
-        })
+        .group_hover(move |s| s.opacity(move || if on2() || !c2() { 1f32 } else { 0. }))
         .transition_all()
         .duration(motion(FAST))
         .ease_out()

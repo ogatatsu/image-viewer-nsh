@@ -9,8 +9,7 @@ use nsh_testing::Headless;
 use std::os::windows::fs::OpenOptionsExt;
 use std::time::Duration;
 
-const TOLD: &str =
-    "変更や履歴を保存できませんでした。空き容量が足りないか、ほかのアプリがファイルを使っている可能性があります。";
+const TOLD: &str = "変更や履歴を保存できませんでした。空き容量が足りないか、ほかのアプリがファイルを使っている可能性があります。";
 
 fn until(app: &mut Headless, done: impl Fn(&mut Headless) -> bool) -> common::Test {
     assert!(common::until(app, Duration::from_secs(8), done)?);
@@ -50,7 +49,9 @@ fn what_could_not_be_saved_is_told_and_saved_later() -> Result<(), String> {
     let held = std::fs::OpenOptions::new().read(true).share_mode(1).open(&path).unwrap();
     app.press("名前")?;
     app.press_window_close("main")?;
-    until(&mut app, |app| app.pending_dialog().is_some() || app.window_ids().is_ok_and(|w| w.is_empty()))?;
+    until(&mut app, |app| {
+        app.pending_dialog().is_some() || app.window_ids().is_ok_and(|w| w.is_empty())
+    })?;
     assert_eq!(question(&app).as_deref(), Some("保存せずに閉じますか？"));
     press(&mut app, "開いたままにする")?;
     app.wait(Duration::from_millis(200))?;
@@ -74,7 +75,9 @@ fn what_could_not_be_saved_is_told_and_saved_later() -> Result<(), String> {
     // A save begins half a second after it is asked for.
     app.wait(Duration::from_millis(600))?;
     app.press_window_close("main")?;
-    until(&mut app, |app| app.pending_dialog().is_some() || app.window_ids().is_ok_and(|w| w.is_empty()))?;
+    until(&mut app, |app| {
+        app.pending_dialog().is_some() || app.window_ids().is_ok_and(|w| w.is_empty())
+    })?;
     assert_eq!(question(&app).as_deref(), Some("保存せずに閉じますか？"));
     press(&mut app, "開いたままにする")?;
     app.wait(Duration::from_millis(200))?;

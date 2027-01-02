@@ -12,8 +12,8 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     GetCursorPos, GetForegroundWindow, GetSystemMetrics, GetWindowRect, GetWindowThreadProcessId,
-    HTCAPTION, PostMessageW, SM_SWAPBUTTON, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER,
-    SetWindowPos, WM_LBUTTONUP, WM_NCLBUTTONDOWN,
+    HTCAPTION, PostMessageW, SM_SWAPBUTTON, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SetWindowPos,
+    WM_LBUTTONUP, WM_NCLBUTTONDOWN,
 };
 
 /// Where the pointer holds the full screen window.

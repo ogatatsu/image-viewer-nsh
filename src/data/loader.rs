@@ -236,7 +236,8 @@ fn walk(book: &Book, anchor: usize, left: &Mutex<Vec<usize>>, tell: &dyn Fn(usiz
                 if left.is_empty() || !all && !left.iter().any(|p| wanted.contains(p)) {
                     return Walk::Stop;
                 }
-                match left.iter().position(|p| *p == page).filter(|_| all || wanted.contains(&page)) {
+                match left.iter().position(|p| *p == page).filter(|_| all || wanted.contains(&page))
+                {
                     Some(i) => {
                         left.remove(i);
                         taken.set(Some(page));
@@ -288,7 +289,8 @@ fn measure(book: &Book, anchor: usize, send: &Send) {
                         continue;
                     };
                     // A decoder may panic on a broken file.
-                    let size = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| book.size(page)));
+                    let size =
+                        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| book.size(page)));
                     let size = size.ok().flatten().or(Some((0, 0)));
                     sizes.lock().unwrap()[page] = size;
                     changed.notify_all();
@@ -330,14 +332,17 @@ mod tests {
     #[test]
     fn sizes_come_as_the_pages_are_unpacked() {
         let dir = tempfile::tempdir().unwrap();
-        let wide = to_jpeg(&Pixels { width: 140, height: 100, data: vec![200; 56_000] }, 80).unwrap();
+        let wide =
+            to_jpeg(&Pixels { width: 140, height: 100, data: vec![200; 56_000] }, 80).unwrap();
         let (unpack, book) = crate::data::archive::tests::unpacking(dir.path(), 12);
         let (send, news) = async_channel::unbounded();
         let work = std::thread::spawn(move || measure(&book, 0, &send));
         for page in [11, 4] {
             unpack.send((page, wide.clone())).unwrap();
             loop {
-                let News::Sizes(sizes, all) = news.recv_blocking().unwrap() else { panic!("sizes expected") };
+                let News::Sizes(sizes, all) = news.recv_blocking().unwrap() else {
+                    panic!("sizes expected")
+                };
                 assert!(!all);
                 if sizes[page] == Some((140, 100)) {
                     assert_eq!(sizes[0], None);
@@ -360,7 +365,10 @@ mod tests {
     fn the_first_sizes_are_those_where_reading_starts() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("a.zip");
-        let page = |w: u32| to_jpeg(&Pixels { width: w, height: 100, data: vec![200; (w * 400) as usize] }, 80).unwrap();
+        let page = |w: u32| {
+            to_jpeg(&Pixels { width: w, height: 100, data: vec![200; (w * 400) as usize] }, 80)
+                .unwrap()
+        };
         let (tall, wide) = (page(70), page(140));
         let names: Vec<_> = (0..3000).map(|p| format!("{p}.jpg")).collect();
         let files: Vec<(&[u8], &[u8])> = names
@@ -381,7 +389,8 @@ mod tests {
     #[test]
     fn the_nearest_pages_are_sized_first_and_settle_the_pairs() {
         let names: Vec<_> = (0..200).map(|p| format!("P{p}.jpg")).collect();
-        let start = |at: Option<&str>, from_end| Start { at: at.map(Into::into), from_end }.page(&names);
+        let start =
+            |at: Option<&str>, from_end| Start { at: at.map(Into::into), from_end }.page(&names);
         assert_eq!(start(None, false), 0);
         assert_eq!(start(None, true), 199);
         assert_eq!(start(Some("p150.JPG"), false), 150);
@@ -421,7 +430,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("a.zip");
         let page = |w: u32, h: u32| {
-            to_jpeg(&Pixels { width: w, height: h, data: vec![200; (w * h * 4) as usize] }, 80).unwrap()
+            to_jpeg(&Pixels { width: w, height: h, data: vec![200; (w * h * 4) as usize] }, 80)
+                .unwrap()
         };
         let (tall, wide) = (page(70, 100), page(140, 100));
         write_zip(&path, &[(b"1.jpg", &tall), (b"2.jpg", &wide), (b"3.jpg", b"broken")]);

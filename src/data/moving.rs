@@ -11,7 +11,8 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 use windows::Win32::Foundation::{
     ERROR_ALREADY_EXISTS, ERROR_DISK_FULL, ERROR_FILE_EXISTS, ERROR_HANDLE_DISK_FULL,
-    ERROR_INVALID_FUNCTION, ERROR_NOT_SAME_DEVICE, ERROR_NOT_SUPPORTED, ERROR_REQUEST_ABORTED, HANDLE, WIN32_ERROR,
+    ERROR_INVALID_FUNCTION, ERROR_NOT_SAME_DEVICE, ERROR_NOT_SUPPORTED, ERROR_REQUEST_ABORTED,
+    HANDLE, WIN32_ERROR,
 };
 use windows::Win32::Storage::FileSystem::*;
 use windows::core::HSTRING;
@@ -59,13 +60,23 @@ impl Failure {
             Self::Away => "ドライブかフォルダに接続できません。",
             Self::Gone => "元の場所にファイルがありません。",
             Self::Changed => "移動の途中でファイルの中身が変わりました。",
-            Self::Replaced => "移動したあとに、ファイルが別のものに置き換わったか、中身が変わりました。",
-            Self::Unknown => "設定を読み込めなかったため、登録したフォルダかどうかを確かめられません。アプリを開き直してから、もう一度お試しください。",
+            Self::Replaced => {
+                "移動したあとに、ファイルが別のものに置き換わったか、中身が変わりました。"
+            }
+            Self::Unknown => {
+                "設定を読み込めなかったため、登録したフォルダかどうかを確かめられません。アプリを開き直してから、もう一度お試しください。"
+            }
             Self::Full => "移動先の空き容量が足りません。",
             Self::Unwritten => "移動先のドライブに正しく書き込めませんでした。",
-            Self::Stuck => "元のファイルの名前を戻せなかったため、移動先のコピーを残しました。元の場所にある、名前が「.viewer-part」で終わるファイルは、移動先の本を確かめるまで消さないでください。",
-            Self::Mingled => "移動先に、この本のパートと見分けのつかない分割 RAR のファイルがあります。",
-            Self::Torn => "一部のファイルだけが移動先へ移り、元に戻せませんでした。本のファイルが元の場所と移動先に分かれています。エクスプローラーでどちらかにまとめてください。",
+            Self::Stuck => {
+                "元のファイルの名前を戻せなかったため、移動先のコピーを残しました。元の場所にある、名前が「.viewer-part」で終わるファイルは、移動先の本を確かめるまで消さないでください。"
+            }
+            Self::Mingled => {
+                "移動先に、この本のパートと見分けのつかない分割 RAR のファイルがあります。"
+            }
+            Self::Torn => {
+                "一部のファイルだけが移動先へ移り、元に戻せませんでした。本のファイルが元の場所と移動先に分かれています。エクスプローラーでどちらかにまとめてください。"
+            }
             Self::Later => "分割 RAR の途中のパートです。最初のパートを選んでください。",
             Self::Stopped => "移動を中止しました。",
             Self::Other => "ほかのアプリで開いているか、移動する権限がない可能性があります。",
@@ -77,10 +88,18 @@ impl Failure {
             Self::Taken => "同じ場所に、同じ名前のファイルかフォルダがあります。",
             Self::Mixed => "中にほかの本やフォルダも入っている画像フォルダです。",
             Self::Registered => "登録したフォルダそのものの名前は変更できません。",
-            Self::Changed => "確認している間にファイルの中身が変わりました。もう一度お試しください。",
-            Self::Replaced => "名前を変更したあとに、ファイルが別のものに置き換わったか、中身が変わりました。",
-            Self::Mingled => "その名前にすると、同じ場所にある別の分割 RAR のファイルと見分けがつかなくなります。",
-            Self::Torn => "一部のファイルだけ名前が変わり、元に戻せませんでした。エクスプローラーで、本のファイルの名前をそろえてください。",
+            Self::Changed => {
+                "確認している間にファイルの中身が変わりました。もう一度お試しください。"
+            }
+            Self::Replaced => {
+                "名前を変更したあとに、ファイルが別のものに置き換わったか、中身が変わりました。"
+            }
+            Self::Mingled => {
+                "その名前にすると、同じ場所にある別の分割 RAR のファイルと見分けがつかなくなります。"
+            }
+            Self::Torn => {
+                "一部のファイルだけ名前が変わり、元に戻せませんでした。エクスプローラーで、本のファイルの名前をそろえてください。"
+            }
             Self::Other => "ほかのアプリで開いているか、名前を変更する権限がない可能性があります。",
             other => other.why(),
         }
@@ -153,8 +172,10 @@ impl Piece {
     /// Whether what was put aside is what the copy was made from. The times
     /// are not compared: drives keep them more or less exactly.
     fn is_copied(&self) -> bool {
-        let plain = |c: &Contents| c.iter().map(|(name, len, _)| (name.clone(), *len)).collect::<Vec<_>>();
-        self.made.is_some() && contents(&self.aside).ok().as_ref().map(plain) == self.made.as_ref().map(plain)
+        let plain =
+            |c: &Contents| c.iter().map(|(name, len, _)| (name.clone(), *len)).collect::<Vec<_>>();
+        self.made.is_some()
+            && contents(&self.aside).ok().as_ref().map(plain) == self.made.as_ref().map(plain)
     }
 }
 /// The files of a folder, or a file by itself without its name: their lengths
@@ -212,10 +233,8 @@ pub fn prepare_known(
     }
     let whole = [book.to_owned()];
     let from: &[PathBuf] = if plan.is_folder { &whole } else { &plan.files };
-    let pieces: Vec<Piece> = from
-        .iter()
-        .filter_map(|f| Some(Piece::new(f.clone(), to.join(f.file_name()?))))
-        .collect();
+    let pieces: Vec<Piece> =
+        from.iter().filter_map(|f| Some(Piece::new(f.clone(), to.join(f.file_name()?)))).collect();
     if pieces.iter().any(|p| p.to.symlink_metadata().is_ok()) {
         return Err(Failure::Taken);
     }
@@ -250,7 +269,12 @@ fn look(book: &Path, registered: &[PathBuf]) -> Done<Plan> {
 }
 /// Looks whether `book` can be called `name` where it is. The parts of a split
 /// RAR keep the ends of their names. `was` as in [`prepare_known`]. Blocks.
-pub fn prepare_name(book: &Path, name: &OsStr, registered: &[PathBuf], was: Option<&Plan>) -> Done<Ready> {
+pub fn prepare_name(
+    book: &Path,
+    name: &OsStr,
+    registered: &[PathBuf],
+    was: Option<&Plan>,
+) -> Done<Ready> {
     let folder = book.parent().ok_or(Failure::Other)?;
     let plan = look(book, registered)?;
     if was.is_some_and(|was| *was != plan) {
@@ -637,7 +661,8 @@ fn copy_folder(from: &Path, to: &Path, job: &Job) -> Done<()> {
 /// Deletes a copy, or what a copy was made of.
 fn clear(path: &Path) {
     let Ok(meta) = path.symlink_metadata() else { return };
-    let remove = || if meta.is_dir() { std::fs::remove_dir_all(path) } else { std::fs::remove_file(path) };
+    let remove =
+        || if meta.is_dir() { std::fs::remove_dir_all(path) } else { std::fs::remove_file(path) };
     let mut done = remove();
     if done.is_err() {
         // One that is read-only.
@@ -771,8 +796,14 @@ mod tests {
         let c = p.from.join("c");
         let refused = prepare(&c, &p.to, std::slice::from_ref(&c), &Job::default());
         assert_eq!(refused.err(), Some(Failure::Registered));
-        assert_eq!(prepare(&p.from.join("d"), &p.to, &[], &Job::default()).err(), Some(Failure::Gone));
-        assert_eq!(prepare(&c, &p.to.join("無い"), &[], &Job::default()).err(), Some(Failure::Away));
+        assert_eq!(
+            prepare(&p.from.join("d"), &p.to, &[], &Job::default()).err(),
+            Some(Failure::Gone)
+        );
+        assert_eq!(
+            prepare(&c, &p.to.join("無い"), &[], &Job::default()).err(),
+            Some(Failure::Away)
+        );
         assert_eq!(listed(&p.to), Vec::<String>::new());
     }
     #[test]
@@ -829,7 +860,9 @@ mod tests {
         let mut ready = prepare(book, &p.to, &[], &job).unwrap();
         ready.copy(&job).unwrap();
         let piece = &ready.pieces[0];
-        assert!(rename(&piece.copy, &piece.to).is_ok() && rename(&piece.from, &piece.aside).is_ok());
+        assert!(
+            rename(&piece.copy, &piece.to).is_ok() && rename(&piece.from, &piece.aside).is_ok()
+        );
         assert!(piece.is_placed() && piece.is_copied());
         ready
     }
@@ -856,7 +889,11 @@ mod tests {
             assert_eq!(ready.copy(&job), Err(Failure::Stopped));
             assert_eq!(listed(&p.from), ["本.viewer-part"]);
             for l in left {
-                assert!(if folders { l.join("旧.jpg").exists() } else { std::fs::read(l).unwrap() == b"old" })
+                assert!(if folders {
+                    l.join("旧.jpg").exists()
+                } else {
+                    std::fs::read(l).unwrap() == b"old"
+                })
             }
         }
     }
@@ -865,7 +902,11 @@ mod tests {
         for folders in [false, true] {
             let p = places();
             let book = p.from.join("本");
-            if folders { folder(&book, &["1.jpg"]) } else { std::fs::write(&book, "zip").unwrap() }
+            if folders {
+                folder(&book, &["1.jpg"])
+            } else {
+                std::fs::write(&book, "zip").unwrap()
+            }
             let ready = swapped(&p, &book);
             let to = ready.pieces[0].to.clone();
             let file = if folders { to.join("1.jpg") } else { to.clone() };
@@ -913,7 +954,8 @@ mod tests {
     }
     #[test]
     fn a_write_the_drive_refuses_is_a_failure() {
-        let answer = |code: WIN32_ERROR| synced(Err(std::io::Error::from_raw_os_error(code.0 as i32)));
+        let answer =
+            |code: WIN32_ERROR| synced(Err(std::io::Error::from_raw_os_error(code.0 as i32)));
         assert!(answer(ERROR_DISK_FULL).is_err());
         assert!(answer(windows::Win32::Foundation::ERROR_IO_DEVICE).is_err());
         assert!(answer(ERROR_INVALID_FUNCTION).is_ok() && synced(Ok(())).is_ok());
@@ -930,7 +972,10 @@ mod tests {
         std::fs::write(p.to.join("b"), "old").unwrap();
         let go = || all_or_none(&pieces, |p| rename(&p.from, &p.to), |p| rename(&p.to, &p.from));
         assert!(matches!(go(), Err(Error::For(Failure::Taken))));
-        assert_eq!((listed(&p.from), listed(&p.to)), (vec!["a".into(), "b".into()], vec!["b".to_owned()]));
+        assert_eq!(
+            (listed(&p.from), listed(&p.to)),
+            (vec!["a".into(), "b".into()], vec!["b".to_owned()])
+        );
         std::fs::remove_file(p.to.join("b")).unwrap();
         assert!(go().is_ok());
         assert_eq!(listed(&p.from), Vec::<String>::new());
@@ -962,7 +1007,8 @@ mod tests {
         use trash::tests::rar;
         for copy in [false, true] {
             let p = places();
-            for (name, part) in [("x.part1.rar", 0), ("x.part2.rar", 1), ("y.rar", 0), ("y.r00", 1)] {
+            for (name, part) in [("x.part1.rar", 0), ("x.part2.rar", 1), ("y.rar", 0), ("y.r00", 1)]
+            {
                 std::fs::write(p.from.join(name), rar(Some(part))).unwrap();
             }
             for (name, part) in [("x.part3.rar", 2), ("y.r05", 6)] {
@@ -1019,13 +1065,18 @@ mod tests {
         std::fs::write(p.from.join("画/中.zip"), "zip").unwrap();
         assert_eq!(call(&p.from.join("画"), "絵"), Err(Failure::Mixed));
         let own = [p.from.join("画")];
-        assert_eq!(prepare_name(&own[0], OsStr::new("絵"), &own, None).err(), Some(Failure::Registered));
+        assert_eq!(
+            prepare_name(&own[0], OsStr::new("絵"), &own, None).err(),
+            Some(Failure::Registered)
+        );
     }
     #[test]
     fn the_parts_of_a_split_book_are_named_together() {
         use trash::tests::rar;
         let p = places();
-        for (name, part) in [("x.part1.rar", 0), ("x.part2.rar", 1), ("y.rar", 0), ("y.r00", 1), ("z.part3.rar", 2)] {
+        for (name, part) in
+            [("x.part1.rar", 0), ("x.part2.rar", 1), ("y.rar", 0), ("y.r00", 1), ("z.part3.rar", 2)]
+        {
             std::fs::write(p.from.join(name), rar(Some(part))).unwrap();
         }
         let first = p.from.join("x.part1.rar");
@@ -1035,7 +1086,11 @@ mod tests {
         assert_eq!(call(&first, "本.part1.rar"), Ok(p.from.join("本.part1.rar")));
         assert_eq!(call(&p.from.join("y.rar"), "Y.rar"), Ok(p.from.join("Y.rar")));
         // One of them in use: all keep their names.
-        let locked = std::fs::OpenOptions::new().read(true).share_mode(1).open(p.from.join("Y.r00")).unwrap();
+        let locked = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(1)
+            .open(p.from.join("Y.r00"))
+            .unwrap();
         assert_eq!(call(&p.from.join("Y.rar"), "b.rar"), Err(Failure::Other));
         drop(locked);
         let mut names = listed(&p.from);

@@ -127,7 +127,11 @@ fn add(path: &Path, entries: &[Entry]) -> io::Result<()> {
 }
 /// Writes after `end`. What a full drive cut short is taken away again: all
 /// of it is written anew the next time.
-fn append(file: &mut File, end: u64, write: impl FnOnce(&mut File) -> io::Result<()>) -> io::Result<()> {
+fn append(
+    file: &mut File,
+    end: u64,
+    write: impl FnOnce(&mut File) -> io::Result<()>,
+) -> io::Result<()> {
     file.seek(SeekFrom::Start(end))?;
     write(file).inspect_err(|_| {
         if let Err(e) = file.set_len(end) {
@@ -159,7 +163,8 @@ mod tests {
         use std::os::windows::fs::OpenOptionsExt;
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("history.jsonl");
-        let entry = |at| Entry { at, act: Act::Delete, from: "本.zip".into(), to: None, why: None };
+        let entry =
+            |at| Entry { at, act: Act::Delete, from: "本.zip".into(), to: None, why: None };
         let log = Log::default();
         log.push(vec![entry(1)]);
         std::fs::write(&path, "").unwrap();
@@ -187,7 +192,8 @@ mod tests {
     fn a_write_cut_short_leaves_nothing_behind() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("history.jsonl");
-        let entry = |at| Entry { at, act: Act::Delete, from: "本.zip".into(), to: None, why: None };
+        let entry =
+            |at| Entry { at, act: Act::Delete, from: "本.zip".into(), to: None, why: None };
         add(&path, &[entry(1)]).unwrap();
         let before = std::fs::read(&path).unwrap();
         let mut file = File::options().read(true).write(true).open(&path).unwrap();

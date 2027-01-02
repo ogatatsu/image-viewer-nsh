@@ -55,7 +55,8 @@ impl Plan {
         let known = |entry: std::io::Result<std::fs::DirEntry>| {
             entry.is_ok_and(|e| {
                 let file = e.file_type().is_ok_and(|t| t.is_file());
-                file && (is_litter(&e.file_name().to_string_lossy()) || self.files.contains(&e.path()))
+                file && (is_litter(&e.file_name().to_string_lossy())
+                    || self.files.contains(&e.path()))
             })
         };
         let whole = self.is_folder
@@ -79,10 +80,18 @@ pub enum Failure {
 impl Failure {
     pub fn why(self) -> &'static str {
         match self {
-            Self::NoBin => "ごみ箱を使えないドライブにあるため、完全に消えてしまわないよう削除を中止しました。",
-            Self::Away => "ドライブがつながっていません。つなぎ直してから、もう一度お試しください。",
-            Self::Changed => "確認している間にファイルの中身が変わったため、削除を中止しました。もう一度お試しください。",
-            Self::Torn => "一部のファイルだけがごみ箱へ移り、元に戻せませんでした。Windowsのごみ箱から元に戻してください。",
+            Self::NoBin => {
+                "ごみ箱を使えないドライブにあるため、完全に消えてしまわないよう削除を中止しました。"
+            }
+            Self::Away => {
+                "ドライブがつながっていません。つなぎ直してから、もう一度お試しください。"
+            }
+            Self::Changed => {
+                "確認している間にファイルの中身が変わったため、削除を中止しました。もう一度お試しください。"
+            }
+            Self::Torn => {
+                "一部のファイルだけがごみ箱へ移り、元に戻せませんでした。Windowsのごみ箱から元に戻してください。"
+            }
             Self::Other => "ほかのアプリで開いているか、削除する権限がない可能性があります。",
         }
     }
@@ -113,11 +122,21 @@ pub enum Kept {
 impl Kept {
     pub fn why(self) -> &'static str {
         match self {
-            Self::Gone => "ごみ箱にファイルが見つかりません。すでに元に戻したか、ごみ箱を空にした可能性があります。",
-            Self::Taken => "元の場所に同じ名前のファイルかフォルダがあります。削除した本はごみ箱に残っています。",
-            Self::Away => "ドライブがつながっていません。つなぎ直してから、Windowsのごみ箱で元に戻してください。",
-            Self::Torn => "一部のファイルだけが元の場所に戻りました。残りはWindowsのごみ箱から元に戻してください。",
-            Self::Other => "ほかのアプリで開いているか、元の場所に書き込む権限がない可能性があります。削除した本はごみ箱に残っています。",
+            Self::Gone => {
+                "ごみ箱にファイルが見つかりません。すでに元に戻したか、ごみ箱を空にした可能性があります。"
+            }
+            Self::Taken => {
+                "元の場所に同じ名前のファイルかフォルダがあります。削除した本はごみ箱に残っています。"
+            }
+            Self::Away => {
+                "ドライブがつながっていません。つなぎ直してから、Windowsのごみ箱で元に戻してください。"
+            }
+            Self::Torn => {
+                "一部のファイルだけが元の場所に戻りました。残りはWindowsのごみ箱から元に戻してください。"
+            }
+            Self::Other => {
+                "ほかのアプリで開いているか、元の場所に書き込む権限がない可能性があります。削除した本はごみ箱に残っています。"
+            }
         }
     }
 }
@@ -231,7 +250,8 @@ pub(super) fn parts_as(book: &Path, called: &OsStr, folder: &Path) -> Result<Vec
             // part1, part2 … part10 are one set, part01, part02 … part10
             // another: their first numbers' lengths tell them apart. A part
             // that may be either's stays.
-            let of = |n: &str, width: usize| n.len() == width || n.len() > width && !n.starts_with('0');
+            let of =
+                |n: &str, width: usize| n.len() == width || n.len() > width && !n.starts_with('0');
             let number = move |n: &str| {
                 archive::part(n).filter(|(b, _)| *b == base).map(|(_, n)| n.to_owned())
             };
@@ -346,10 +366,12 @@ fn one(plan: &Plan) -> Result<Binned, Failure> {
         }
         let mut left = plan.targets();
         let mut unknown = None;
-        left.retain(|f| is_there(f).unwrap_or_else(|e| {
-            unknown = Some(e);
-            false
-        }));
+        left.retain(|f| {
+            is_there(f).unwrap_or_else(|e| {
+                unknown = Some(e);
+                false
+            })
+        });
         if let Some(e) = unknown {
             last = Err(e);
             if e == Failure::Other { continue } else { break }
@@ -449,7 +471,13 @@ mod shell {
             }
             Ok(())
         }
-        fn PostDeleteItem(&self, _: u32, _: Ref<IShellItem>, done: HRESULT, bin: Ref<IShellItem>) -> Result<()> {
+        fn PostDeleteItem(
+            &self,
+            _: u32,
+            _: Ref<IShellItem>,
+            done: HRESULT,
+            bin: Ref<IShellItem>,
+        ) -> Result<()> {
             if done.is_err() {
                 self.failed.set(true)
             } else if let Some(Ok(bin)) = bin.as_ref().map(path_of) {
@@ -466,25 +494,69 @@ mod shell {
         fn PreRenameItem(&self, _: u32, _: Ref<IShellItem>, _: &PCWSTR) -> Result<()> {
             Ok(())
         }
-        fn PostRenameItem(&self, _: u32, _: Ref<IShellItem>, _: &PCWSTR, _: HRESULT, _: Ref<IShellItem>) -> Result<()> {
+        fn PostRenameItem(
+            &self,
+            _: u32,
+            _: Ref<IShellItem>,
+            _: &PCWSTR,
+            _: HRESULT,
+            _: Ref<IShellItem>,
+        ) -> Result<()> {
             Ok(())
         }
-        fn PreMoveItem(&self, _: u32, _: Ref<IShellItem>, _: Ref<IShellItem>, _: &PCWSTR) -> Result<()> {
+        fn PreMoveItem(
+            &self,
+            _: u32,
+            _: Ref<IShellItem>,
+            _: Ref<IShellItem>,
+            _: &PCWSTR,
+        ) -> Result<()> {
             Ok(())
         }
-        fn PostMoveItem(&self, _: u32, _: Ref<IShellItem>, _: Ref<IShellItem>, _: &PCWSTR, _: HRESULT, _: Ref<IShellItem>) -> Result<()> {
+        fn PostMoveItem(
+            &self,
+            _: u32,
+            _: Ref<IShellItem>,
+            _: Ref<IShellItem>,
+            _: &PCWSTR,
+            _: HRESULT,
+            _: Ref<IShellItem>,
+        ) -> Result<()> {
             Ok(())
         }
-        fn PreCopyItem(&self, _: u32, _: Ref<IShellItem>, _: Ref<IShellItem>, _: &PCWSTR) -> Result<()> {
+        fn PreCopyItem(
+            &self,
+            _: u32,
+            _: Ref<IShellItem>,
+            _: Ref<IShellItem>,
+            _: &PCWSTR,
+        ) -> Result<()> {
             Ok(())
         }
-        fn PostCopyItem(&self, _: u32, _: Ref<IShellItem>, _: Ref<IShellItem>, _: &PCWSTR, _: HRESULT, _: Ref<IShellItem>) -> Result<()> {
+        fn PostCopyItem(
+            &self,
+            _: u32,
+            _: Ref<IShellItem>,
+            _: Ref<IShellItem>,
+            _: &PCWSTR,
+            _: HRESULT,
+            _: Ref<IShellItem>,
+        ) -> Result<()> {
             Ok(())
         }
         fn PreNewItem(&self, _: u32, _: Ref<IShellItem>, _: &PCWSTR) -> Result<()> {
             Ok(())
         }
-        fn PostNewItem(&self, _: u32, _: Ref<IShellItem>, _: &PCWSTR, _: &PCWSTR, _: u32, _: HRESULT, _: Ref<IShellItem>) -> Result<()> {
+        fn PostNewItem(
+            &self,
+            _: u32,
+            _: Ref<IShellItem>,
+            _: &PCWSTR,
+            _: &PCWSTR,
+            _: u32,
+            _: HRESULT,
+            _: Ref<IShellItem>,
+        ) -> Result<()> {
             Ok(())
         }
         fn UpdateProgress(&self, _: u32, _: u32) -> Result<()> {
@@ -560,8 +632,11 @@ mod shell {
 pub mod tests {
     use super::*;
     fn names(plan: &Plan) -> Vec<String> {
-        let mut names: Vec<_> =
-            plan.files.iter().map(|f| f.file_name().unwrap().to_string_lossy().into_owned()).collect();
+        let mut names: Vec<_> = plan
+            .files
+            .iter()
+            .map(|f| f.file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
         names.sort();
         names
     }
@@ -574,8 +649,16 @@ pub mod tests {
             std::fs::write(p, "x").unwrap();
         };
         for p in [
-            "cover.jpg", "a/1.jpg", "a/Thumbs.db", "b/1.jpg", "b/2.png", "b/other.zip", "c/1.jpg",
-            "c/sub/1.jpg", "d/1.jpg", "d/notes.txt",
+            "cover.jpg",
+            "a/1.jpg",
+            "a/Thumbs.db",
+            "b/1.jpg",
+            "b/2.png",
+            "b/other.zip",
+            "c/1.jpg",
+            "c/sub/1.jpg",
+            "d/1.jpg",
+            "d/notes.txt",
         ] {
             at(p)
         }
@@ -616,7 +699,8 @@ pub mod tests {
     }
     #[test]
     fn a_book_on_a_drive_that_is_away_is_not_deleted() {
-        let Some(away) = ('D'..='Z').map(|d| PathBuf::from(format!("{d}:\\"))).find(|d| !d.exists())
+        let Some(away) =
+            ('D'..='Z').map(|d| PathBuf::from(format!("{d}:\\"))).find(|d| !d.exists())
         else {
             return;
         };
@@ -636,7 +720,10 @@ pub mod tests {
         std::fs::write(at("a/2.jpg"), "new picture").unwrap();
         std::fs::write(at("b.zip"), "new book").unwrap();
         std::fs::remove_file(at("c.zip")).unwrap();
-        assert_eq!(recycle(plans.into()), [Err(Failure::Changed), Err(Failure::Changed), Ok(Binned::default())]);
+        assert_eq!(
+            recycle(plans.into()),
+            [Err(Failure::Changed), Err(Failure::Changed), Ok(Binned::default())]
+        );
         assert!(at("a/1.jpg").exists() && at("a/2.jpg").exists() && at("b.zip").exists());
     }
     /// Through this computer's own bin, which is left as it was.
@@ -655,9 +742,14 @@ pub mod tests {
         let books = ["絵", "本.zip", "x.part1.rar", "別.zip"];
         let done = recycle(books.iter().map(|p| plan(&at(p), &[])).collect());
         let binned: Vec<_> = done.into_iter().map(|d| d.unwrap()).collect();
-        assert_eq!(binned.iter().map(|b| b.0.len()).collect::<Vec<_>>(), [1, 1, 2, 1], "{binned:?}");
+        assert_eq!(
+            binned.iter().map(|b| b.0.len()).collect::<Vec<_>>(),
+            [1, 1, 2, 1],
+            "{binned:?}"
+        );
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
-        let notes: Vec<_> = binned.iter().flat_map(|b| &b.0).map(|(_, b)| note_of(b).unwrap()).collect();
+        let notes: Vec<_> =
+            binned.iter().flat_map(|b| &b.0).map(|(_, b)| note_of(b).unwrap()).collect();
         assert!(notes.iter().all(|n| n.exists()), "{notes:?}");
         // Another has the name of one meanwhile.
         std::fs::write(at("別.zip"), "new").unwrap();
@@ -674,8 +766,11 @@ pub mod tests {
     #[test]
     fn a_book_comes_back_whole_or_not_at_all() {
         let (dir, bin) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-        let files: Vec<_> =
-            ["a/1.rar", "a/2.rar"].iter().map(|p| dir.path().join(p)).zip(["1", "2"].map(|p| bin.path().join(p))).collect();
+        let files: Vec<_> = ["a/1.rar", "a/2.rar"]
+            .iter()
+            .map(|p| dir.path().join(p))
+            .zip(["1", "2"].map(|p| bin.path().join(p)))
+            .collect();
         files.iter().for_each(|(_, bin)| std::fs::write(bin, "old").unwrap());
         let book = [Binned(files.clone())];
         // Its folder is gone too, and is made again.
@@ -693,7 +788,10 @@ pub mod tests {
     fn two_split_archives_of_one_name_stay_apart() {
         let dir = tempfile::tempdir().unwrap();
         for (name, part) in [
-            ("x.part1.rar", 0), ("x.part2.rar", 1), ("x.part01.rar", 0), ("x.part02.rar", 1),
+            ("x.part1.rar", 0),
+            ("x.part2.rar", 1),
+            ("x.part01.rar", 0),
+            ("x.part02.rar", 1),
             // Of either.
             ("x.part10.rar", 9),
         ] {
@@ -730,12 +828,22 @@ pub mod tests {
     fn a_split_archive_goes_with_its_parts() {
         let dir = tempfile::tempdir().unwrap();
         for (name, part) in [
-            ("x.part1.rar", Some(0)), ("x.part2.rar", Some(1)), ("x.part10.rar", Some(9)),
-            ("x.rar", Some(0)), ("x.r00", Some(1)), ("x.r01", Some(2)), ("xy.r00", Some(1)),
-            ("x.s00", Some(101)), ("x.q00", Some(1)),
-            ("x 2.part1.rar", Some(0)), ("x.zip", None),
+            ("x.part1.rar", Some(0)),
+            ("x.part2.rar", Some(1)),
+            ("x.part10.rar", Some(9)),
+            ("x.rar", Some(0)),
+            ("x.r00", Some(1)),
+            ("x.r01", Some(2)),
+            ("xy.r00", Some(1)),
+            ("x.s00", Some(101)),
+            ("x.q00", Some(1)),
+            ("x 2.part1.rar", Some(0)),
+            ("x.zip", None),
             // Books of their own, whatever their names.
-            ("y.part1.rar", None), ("y.part2.rar", None), ("y.rar", None), ("y.r00", Some(1)),
+            ("y.part1.rar", None),
+            ("y.part2.rar", None),
+            ("y.rar", None),
+            ("y.r00", Some(1)),
             ("x.part3.rar", None),
         ] {
             std::fs::write(dir.path().join(name), rar(part)).unwrap();

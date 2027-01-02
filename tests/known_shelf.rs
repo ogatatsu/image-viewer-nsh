@@ -19,7 +19,8 @@ fn no_book_known_from_the_last_start_is_left_out() -> Result<(), String> {
     let mut items = scan(library.path()).unwrap().items;
     items.sort_by_key(|i| i.name.trim_start_matches("本 ").parse::<u32>().unwrap());
     std::fs::create_dir_all(data.path().join("cache")).unwrap();
-    std::fs::write(data.path().join("cache/shelf.json"), serde_json::to_vec(&items).unwrap()).unwrap();
+    std::fs::write(data.path().join("cache/shelf.json"), serde_json::to_vec(&items).unwrap())
+        .unwrap();
     keep_data_in(data.path());
     // Which one was left out went by the size of the window.
     for (width, height) in [(700., 600.), (1200., 862.), (1500., 1000.), (1888., 1150.)] {

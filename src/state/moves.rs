@@ -5,15 +5,15 @@ use super::{State, now, same};
 use crate::ask;
 use crate::data::history::{Act, Entry};
 use crate::data::library::{self, Item};
-use crate::data::{moving, naming, thumbs};
 use crate::data::trash::{self, Plan};
+use crate::data::{moving, naming, thumbs};
 use nsh_core::prelude::*;
 use std::collections::HashSet;
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::{Arc, Mutex};
 use std::sync::atomic::Ordering;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 /// A book and the folder it goes to, or the name it gets where it is.
@@ -103,7 +103,11 @@ impl Errand {
     /// Tells of the books that stayed where they were, and why.
     async fn tell_failed(&self, failed: &[(&Item, moving::Failure)]) {
         let title = if self.renames {
-            let what = if self.undo { "元に戻せませんでした" } else { "変更できませんでした" };
+            let what = if self.undo {
+                "元に戻せませんでした"
+            } else {
+                "変更できませんでした"
+            };
             format!("「{}」の名前を{what}", failed[0].0.name)
         } else if self.undo {
             format!("{}冊を元の場所へ戻せませんでした", failed.len())
@@ -171,7 +175,9 @@ fn outcome(back: &[Trip], undo: bool, stopped: bool) -> Option<String> {
         }
         ([Trip { book: one, .. }], true) => format!("「{}」を元の場所へ戻しました", one.name),
         (some, true) => format!("{}冊を元の場所へ戻しました", some.len()),
-        ([Trip { book: one, .. }], false) => format!("「{}」を「{}」へ移動しました", one.name, place_of(one)),
+        ([Trip { book: one, .. }], false) => {
+            format!("「{}」を「{}」へ移動しました", one.name, place_of(one))
+        }
         (some, false) => format!("{}冊を「{}」へ移動しました", some.len(), place_of(&some[0].book)),
     };
     Some(if stopped { format!("中止しました。{text}") } else { text })
@@ -223,7 +229,12 @@ impl State {
     pub fn move_to(self, folder: &Path) {
         let Some(Pick { books, from }) = self.picking.get_untracked() else { return };
         self.picking.set(None);
-        let books = books.iter().map(|b| Trip { book: b.clone(), to: folder.into(), name: None, was: None });
+        let books = books.iter().map(|b| Trip {
+            book: b.clone(),
+            to: folder.into(),
+            name: None,
+            was: None,
+        });
         let books = books.collect();
         self.send_off(Move { books, from, undo: false })
     }
@@ -244,7 +255,9 @@ impl State {
         let (book, name) = (book.to_owned(), name.to_owned());
         let registered = self.settings.with_untracked(|s| s.folders.clone());
         let no_settings = self.no_settings();
-        let look = move || prepare_name(&book, OsStr::new(&name), &registered, None, no_settings).map(drop);
+        let look = move || {
+            prepare_name(&book, OsStr::new(&name), &registered, None, no_settings).map(drop)
+        };
         let looked = blocking(look).await.unwrap_or(Err(moving::Failure::Other));
         looked.err().map(|e| e.why_named())
     }
@@ -384,7 +397,15 @@ impl State {
     fn show_progress(self, errand: &Errand, at: usize, name: &str) {
         let &Errand { many, undo, renames, .. } = errand;
         let (done, stopping) = (errand.done(at), errand.job.stopped());
-        self.moving.set(Some(Progress { at, many, name: name.into(), done, undo, renames, stopping }))
+        self.moving.set(Some(Progress {
+            at,
+            many,
+            name: name.into(),
+            done,
+            undo,
+            renames,
+            stopping,
+        }))
     }
     /// Takes one book where it is to go.
     async fn carry_one(
@@ -459,7 +480,11 @@ impl State {
         batch(|| {
             // What was known of another that once was there does not hold.
             self.favorites.update(|f| {
-                if f.remove(&old.path) { f.insert(new.path.clone()) } else { f.remove(&new.path) };
+                if f.remove(&old.path) {
+                    f.insert(new.path.clone())
+                } else {
+                    f.remove(&new.path)
+                };
             });
             self.reading.update(|r| match r.remove(&old.path) {
                 Some(record) => drop(r.insert(new.path.clone(), record)),
@@ -484,8 +509,7 @@ impl State {
             }
             self.closed.update(|c| {
                 for c in c {
-                    if let Closed::Book { tab, .. } = c
-                    {
+                    if let Closed::Book { tab, .. } = c {
                         if same(&tab.path, &old.path) {
                             tab.path = new.path.clone();
                             tab.name = new.name.clone()

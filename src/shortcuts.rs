@@ -33,7 +33,11 @@ pub fn dialog(s: State) -> impl IntoElement {
             "本棚",
             "矢印、Home / End、PageUp / PageDownでの移動と、Enter / Spaceで開く操作は変えられません。",
         ),
-        (Area::Reader, "読んでいるとき", "F11の全画面と、Escで戻る操作は変えられません。全画面のキーは、本棚で使っていなければ本棚でも使えます。"),
+        (
+            Area::Reader,
+            "読んでいるとき",
+            "F11の全画面と、Escで戻る操作は変えられません。全画面のキーは、本棚で使っていなければ本棚でも使えます。",
+        ),
     ];
     let changed = move || s.keys.with(|k| !k.is_empty());
     ui::dialog(
@@ -47,20 +51,23 @@ pub fn dialog(s: State) -> impl IntoElement {
                 .children(rows.map(move |action| Row { e, action, add: element_ref() }.view()))
         })),
         ui::foot()
-            .child(ui::text_button("すべて初期設定に戻す…", None, false, move || {
-                spawn(async move {
-                    let go = ask::confirm(
-                        "すべてのショートカットを初期設定に戻しますか？",
-                        "変更した割り当ては失われます。",
-                        "キャンセル",
-                        "初期設定に戻す",
-                    );
-                    if go.await {
-                        e.note.set(None);
-                        s.change_keys(|k| k.clear())
-                    }
-                });
-            }).disabled(move || !changed()))
+            .child(
+                ui::text_button("すべて初期設定に戻す…", None, false, move || {
+                    spawn(async move {
+                        let go = ask::confirm(
+                            "すべてのショートカットを初期設定に戻しますか？",
+                            "変更した割り当ては失われます。",
+                            "キャンセル",
+                            "初期設定に戻す",
+                        );
+                        if go.await {
+                            e.note.set(None);
+                            s.change_keys(|k| k.clear())
+                        }
+                    });
+                })
+                .disabled(move || !changed()),
+            )
             .child(view().flex_1())
             .child(ui::text_button("閉じる", None, false, close)),
     )
@@ -132,11 +139,7 @@ impl Row {
             self.say(Note::Says(why))
         } else {
             let users = self.e.s.keys.with_untracked(|k| keys::users(k, self.action, key));
-            if users.is_empty() {
-                self.give(key)
-            } else {
-                self.say(Note::Taken(key, users))
-            }
+            if users.is_empty() { self.give(key) } else { self.say(Note::Taken(key, users)) }
         }
         self.done()
     }
@@ -185,13 +188,19 @@ impl Row {
     /// The button that adds a key, or what waits for it to be pressed.
     fn adder(self) -> impl IntoElement {
         let Self { e, action, add } = self;
-        when(move || e.recording.get() == Some(action), move || {
-            ui::key_recorder(move |event: &KeyEvent| self.record(event), move || {
-                if e.recording.get_untracked() == Some(action) {
-                    e.recording.set(None)
-                }
-            })
-        })
+        when(
+            move || e.recording.get() == Some(action),
+            move || {
+                ui::key_recorder(
+                    move |event: &KeyEvent| self.record(event),
+                    move || {
+                        if e.recording.get_untracked() == Some(action) {
+                            e.recording.set(None)
+                        }
+                    },
+                )
+            },
+        )
         .otherwise(move || {
             ui::tool(Tool::new("キーを追加", Glyph::Plus), move || {
                 batch(|| {

@@ -13,7 +13,8 @@ fn a_cover_that_failed_is_made_once_the_folders_are_read_again() -> Result<(), S
     zip(&book, &[(70, 100)]);
     keep_data_with(data.path(), library.path());
     let made = || {
-        let files = std::fs::read_dir(data.path().join("cache/thumbs")).into_iter().flatten().flatten();
+        let files =
+            std::fs::read_dir(data.path().join("cache/thumbs")).into_iter().flatten().flatten();
         files.filter(|f| f.path().extension().is_some_and(|e| e == "jpg")).count()
     };
     // Another program has it, and nobody else may read it.

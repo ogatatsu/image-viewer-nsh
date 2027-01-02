@@ -19,9 +19,9 @@ pub(super) struct Scan {
 /// Whether `path` is in the folder, or is it, whatever their case.
 pub(super) fn within(path: &Path, folder: &Path) -> bool {
     let mut parts = path.components();
-    folder.components().all(|f| {
-        parts.next().is_some_and(|p| p == f || same(p.as_ref(), f.as_ref()))
-    })
+    folder
+        .components()
+        .all(|f| parts.next().is_some_and(|p| p == f || same(p.as_ref(), f.as_ref())))
 }
 /// The first of the books found in several folders, one of which is in
 /// another.
@@ -66,9 +66,8 @@ impl State {
     /// The thumbnail of a book that was gone was removed (see [`Self::keep`]):
     /// whether one is there is known only for the books listed before too.
     pub(super) fn forget_covers(self, items: &[Item]) {
-        let files = |items: &[Item]| -> HashSet<_> {
-            items.iter().map(|i| self.cover_file(i)).collect()
-        };
+        let files =
+            |items: &[Item]| -> HashSet<_> { items.iter().map(|i| self.cover_file(i)).collect() };
         let (old, new) = (self.items.with_untracked(|i| files(i)), files(items));
         let stays = |file: &PathBuf| old.contains(file) && new.contains(file);
         if self.covers.with_untracked(|c| !c.keys().all(stays)) {
@@ -185,7 +184,8 @@ impl State {
         self.rescan()
     }
     pub fn ask_folders(self) {
-        let answer = file_dialog().title("漫画のフォルダを登録").button_label("登録").open_folders();
+        let answer =
+            file_dialog().title("漫画のフォルダを登録").button_label("登録").open_folders();
         spawn(async move {
             if let Ok(folders) = answer.await {
                 self.add_folders(folders)
@@ -209,9 +209,9 @@ impl State {
     /// The books in view: their thumbnails come first.
     pub fn in_view(self, items: &[Item]) {
         let wanted: Vec<_> = items.iter().map(|i| self.request(i)).collect();
-        let wanted = self.covers.with_untracked(|c| {
-            wanted.into_iter().filter(|r| !c.contains_key(&r.file)).collect()
-        });
+        let wanted = self
+            .covers
+            .with_untracked(|c| wanted.into_iter().filter(|r| !c.contains_key(&r.file)).collect());
         self.kept.with(|k| k.thumbs.show(wanted))
     }
 

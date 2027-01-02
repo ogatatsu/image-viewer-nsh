@@ -2,8 +2,8 @@
 use super::button::{Tool, tool};
 use super::icon::Glyph;
 use super::panel::bar;
-use super::style::{clear, scrim, surface};
 use super::style::size::*;
+use super::style::{clear, scrim, surface};
 use super::text::heading;
 use nsh_base::theme;
 use nsh_core::prelude::*;
@@ -89,9 +89,7 @@ fn framed(
                         .child(tool(Tool::new("閉じる", Glyph::Close), close)),
                 )
                 .child(content)
-                .child(
-                    view().border_t_1().border_color(|| theme().border).py_1().child(bar),
-                ),
+                .child(view().border_t_1().border_color(|| theme().border).py_1().child(bar)),
         )
 }
 

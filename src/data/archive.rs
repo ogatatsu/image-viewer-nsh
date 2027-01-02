@@ -103,9 +103,7 @@ impl From<sevenz_rust2::Error> for Error {
 
 fn extension(name: &str) -> String {
     let file = name.rsplit(['/', '\\']).next().unwrap_or(name);
-    file.rsplit_once('.')
-        .map(|(_, e)| e.to_ascii_lowercase())
-        .unwrap_or_default()
+    file.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase()).unwrap_or_default()
 }
 pub fn is_picture(name: &str) -> bool {
     let file = name.rsplit(['/', '\\']).next().unwrap_or(name);
@@ -240,7 +238,15 @@ impl Spool {
     }
     /// Adds a page at the end of the file. Only the unpacking thread does.
     fn put(&self, page: usize, bytes: &[u8]) {
-        let end = self.state.lock().unwrap().iter().flatten().flatten().map(|(at, n)| at + *n as u64).max();
+        let end = self
+            .state
+            .lock()
+            .unwrap()
+            .iter()
+            .flatten()
+            .flatten()
+            .map(|(at, n)| at + *n as u64)
+            .max();
         let start = end.unwrap_or(0);
         let write = || {
             let mut done = 0;
@@ -347,8 +353,7 @@ enum Format {
 impl Format {
     fn of(path: &Path) -> Result<Self, Error> {
         let mut magic = [0; 6];
-        let n = File::open(path)
-            .and_then(|mut f| f.read(&mut magic))?;
+        let n = File::open(path).and_then(|mut f| f.read(&mut magic))?;
         Ok(match &magic[..n] {
             m if m.starts_with(b"Rar!") => Self::Rar,
             m if m.starts_with(b"7z\xBC\xAF\x27\x1C") => Self::Seven,
@@ -415,16 +420,21 @@ impl Book {
             .collect();
         pages.sort_by(|a, b| natural::compare(&a.0, &b.0));
         let (names, index) = pages.into_iter().unzip();
-        Ok(Self { names, source: Source::Zip(index, Mutex::default(), archive), closed: AtomicBool::new(false) })
+        Ok(Self {
+            names,
+            source: Source::Zip(index, Mutex::default(), archive),
+            closed: AtomicBool::new(false),
+        })
     }
 
     fn rar(path: &Path, spools: &Path) -> Result<Self, Error> {
         let (names, entries, solid) = rar_pages(path)?;
         let source = if solid {
             let (path, wanted, count) = (path.to_owned(), entries, names.len());
-            Source::Spool(SpoolHandle(
-                Spool::start(count, spools, move |spool| {
-                    rar_each(&path, |name| {
+            Source::Spool(SpoolHandle(Spool::start(count, spools, move |spool| {
+                rar_each(
+                    &path,
+                    |name| {
                         if spool.closed() {
                             return Step::Stop;
                         }
@@ -432,9 +442,10 @@ impl Book {
                             Some(page) => Step::Read(page),
                             None => Step::Skip,
                         }
-                    }, |page, bytes| spool.put(page, &bytes))
-                })?,
-            ))
+                    },
+                    |page, bytes| spool.put(page, &bytes),
+                )
+            })?))
         } else {
             Source::Rar(path.to_owned(), entries)
         };
@@ -465,7 +476,11 @@ impl Book {
                 Ok(())
             })
         })?;
-        Ok(Self { names, source: Source::Spool(SpoolHandle(spool)), closed: AtomicBool::new(false) })
+        Ok(Self {
+            names,
+            source: Source::Spool(SpoolHandle(spool)),
+            closed: AtomicBool::new(false),
+        })
     }
 
     /// Ends the work still going on for the book: its unpacking stops, and
@@ -517,17 +532,21 @@ impl Book {
         let Source::Rar(path, entries) = &self.source else { return Ok(()) };
         let pages: HashMap<&Path, usize> =
             entries.iter().enumerate().map(|(page, e)| (e.as_path(), page)).collect();
-        rar_each(path, |name| {
-            if self.is_closed() {
-                return Step::Stop;
-            }
-            let Some(page) = pages.get(name).copied() else { return Step::Skip };
-            match wants(page) {
-                Walk::Take => Step::Read(page),
-                Walk::Pass => Step::Skip,
-                Walk::Stop => Step::Stop,
-            }
-        }, |page, bytes| tell(page, super::picture::size(&bytes)))
+        rar_each(
+            path,
+            |name| {
+                if self.is_closed() {
+                    return Step::Stop;
+                }
+                let Some(page) = pages.get(name).copied() else { return Step::Skip };
+                match wants(page) {
+                    Walk::Take => Step::Read(page),
+                    Walk::Pass => Step::Skip,
+                    Walk::Stop => Step::Stop,
+                }
+            },
+            |page, bytes| tell(page, super::picture::size(&bytes)),
+        )
     }
     /// The bytes of an entry, or its first `head`.
     fn zip_entry(&self, index: usize, head: Option<u64>) -> Result<Vec<u8>, Error> {
@@ -615,7 +634,9 @@ pub fn bytes(path: &Path) -> u64 {
 pub fn facts(path: &Path) -> Result<Facts, Error> {
     if path.is_dir() {
         let book = Book::folder(path)?;
-        let Source::Folder(files) = &book.source else { return Err(Error::Other("not a folder".into())) };
+        let Source::Folder(files) = &book.source else {
+            return Err(Error::Other("not a folder".into()));
+        };
         return Ok(Facts { kind: "画像フォルダ", pages: book.len(), bytes: sum(files) });
     }
     let (kind, pages) = match Format::of(path)? {
@@ -634,8 +655,7 @@ fn zip_entry(zip: &mut Zip, index: usize, head: Option<u64>) -> Result<Vec<u8>, 
     // One more than there may be: it may hold more than it says.
     let limit = head.unwrap_or(MAX_PAGE + 1);
     let mut bytes = Vec::with_capacity(file.size().min(limit).min(64 << 20) as usize);
-    file.take(limit)
-        .read_to_end(&mut bytes)?;
+    file.take(limit).read_to_end(&mut bytes)?;
     if head.is_none() && bytes.len() as u64 > MAX_PAGE {
         return Err(Error::TooLarge);
     }
@@ -668,9 +688,13 @@ enum Step {
 /// Walks a RAR to the file named `entry`, and reads it.
 fn rar_page(path: &Path, entry: &Path) -> Result<Vec<u8>, Error> {
     let mut found = None;
-    rar_each(path, |name| {
-        if name == entry { Step::Last(0) } else { Step::Skip }
-    }, |_, bytes| found = Some(bytes))?;
+    rar_each(
+        path,
+        |name| {
+            if name == entry { Step::Last(0) } else { Step::Skip }
+        },
+        |_, bytes| found = Some(bytes),
+    )?;
     found.ok_or(Error::Missing)
 }
 /// Walks a RAR's files in archive order.
@@ -679,8 +703,7 @@ fn rar_each(
     mut choose: impl FnMut(&Path) -> Step,
     mut take: impl FnMut(usize, Vec<u8>),
 ) -> Result<(), Error> {
-    let mut archive = unrar::Archive::new(path)
-        .open_for_processing()?;
+    let mut archive = unrar::Archive::new(path).open_for_processing()?;
     while let Some(header) = archive.read_header()? {
         let step = choose(&header.entry().filename);
         let (page, last) = match step {
@@ -707,8 +730,7 @@ fn rar_each(
 /// A RAR's pages in reading order: their names, their entries, and whether
 /// the archive is solid.
 fn rar_pages(path: &Path) -> Result<(Vec<String>, Vec<PathBuf>, bool), Error> {
-    let list = unrar::Archive::new(path)
-        .open_for_listing()?;
+    let list = unrar::Archive::new(path).open_for_listing()?;
     let solid = list.is_solid();
     let mut pages: Vec<(String, PathBuf)> = vec![];
     for entry in list {
@@ -777,7 +799,10 @@ pub mod tests {
     use std::io::Write;
 
     /// A book whose pages are unpacked as they are sent.
-    pub fn unpacking(spools: &Path, pages: usize) -> (std::sync::mpsc::Sender<(usize, Vec<u8>)>, Book) {
+    pub fn unpacking(
+        spools: &Path,
+        pages: usize,
+    ) -> (std::sync::mpsc::Sender<(usize, Vec<u8>)>, Book) {
         let (send, sent) = std::sync::mpsc::channel();
         let spool = Spool::start(pages, spools, move |spool| {
             sent.iter().for_each(|(page, bytes): (usize, Vec<u8>)| spool.put(page, &bytes));
@@ -785,7 +810,14 @@ pub mod tests {
         })
         .unwrap();
         let names = (0..pages).map(|p| format!("{p}.jpg")).collect();
-        (send, Book { names, source: Source::Spool(SpoolHandle(spool)), closed: AtomicBool::new(false) })
+        (
+            send,
+            Book {
+                names,
+                source: Source::Spool(SpoolHandle(spool)),
+                closed: AtomicBool::new(false),
+            },
+        )
     }
     pub fn write_zip(path: &Path, files: &[(&[u8], &[u8])]) {
         // Written by hand (stored, no CRC checks skipped): the names' bytes
@@ -983,7 +1015,9 @@ pub mod tests {
     fn what_earlier_versions_left_unpacked_goes_and_nothing_else() {
         let dir = tempfile::tempdir().unwrap();
         let at = |p: &str| dir.path().join(p);
-        for p in ["12-0/3", ".tmpAb12Cd", "13-0/4", "13-0/notes.txt", "work/3", "2024-夏/1", "a.txt"] {
+        for p in
+            ["12-0/3", ".tmpAb12Cd", "13-0/4", "13-0/notes.txt", "work/3", "2024-夏/1", "a.txt"]
+        {
             std::fs::create_dir_all(at(p).parent().unwrap()).unwrap();
             std::fs::write(at(p), "x").unwrap();
         }
@@ -1033,7 +1067,12 @@ pub mod tests {
     #[test]
     fn broken_archives_are_errors() {
         let dir = tempfile::tempdir().unwrap();
-        for (name, bytes) in [("a.zip", &b"PK\x03\x04junk"[..]), ("a.rar", b"Rar!junk"), ("a.7z", b"7z\xBC\xAF\x27\x1Cjunk"), ("e.zip", b"")] {
+        for (name, bytes) in [
+            ("a.zip", &b"PK\x03\x04junk"[..]),
+            ("a.rar", b"Rar!junk"),
+            ("a.7z", b"7z\xBC\xAF\x27\x1Cjunk"),
+            ("e.zip", b""),
+        ] {
             let path = dir.path().join(name);
             std::fs::write(&path, bytes).unwrap();
             assert!(Book::open(&path, dir.path()).is_err(), "{name}");

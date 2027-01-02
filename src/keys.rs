@@ -137,9 +137,7 @@ pub fn set(changes: &mut Changes, action: Action, keys: &[Keystroke]) {
 /// The other commands `key` runs where `action` works.
 pub fn users(changes: &Changes, action: Action, key: Keystroke) -> Vec<Action> {
     let mut all = Action::ALL.to_vec();
-    all.retain(|a| {
-        *a != action && a.area().meets(action.area()) && of(changes, *a).contains(&key)
-    });
+    all.retain(|a| *a != action && a.area().meets(action.area()) && of(changes, *a).contains(&key));
     all
 }
 /// The keys of full screen that work on the shelf too: those that do nothing
@@ -196,11 +194,20 @@ pub fn refused(action: Action, key: Keystroke) -> Option<String> {
         || (key.key == Key::Tab && !m.ctrl)
         || (key.key == Key::Tab && m.alt);
     if system {
-        return Some(format!("{label} は、Windowsやアプリの決まった操作に使うため割り当てられません。"));
+        return Some(format!(
+            "{label} は、Windowsやアプリの決まった操作に使うため割り当てられません。"
+        ));
     }
     let moves = matches!(
         key.key,
-        Key::Left | Key::Right | Key::Up | Key::Down | Key::Home | Key::End | Key::PageUp | Key::PageDown
+        Key::Left
+            | Key::Right
+            | Key::Up
+            | Key::Down
+            | Key::Home
+            | Key::End
+            | Key::PageUp
+            | Key::PageDown
     );
     let presses = matches!(key.key, Key::Enter | Key::Char(' ')) && !m.ctrl;
     (action.area() != Area::Reader && !m.alt && (moves || presses)).then(|| {

@@ -159,7 +159,8 @@ mod tests {
             file: dir.path().join(folder).join(name),
         };
         std::fs::write(dir.path().join("a.jpg"), "x").unwrap();
-        let (here, other, gone) = (request("a.jpg", ""), request("b.jpg", ""), request("a.jpg", "no"));
+        let (here, other, gone) =
+            (request("a.jpg", ""), request("b.jpg", ""), request("a.jpg", "no"));
         let (there, missing) = sort(vec![other.clone(), here.clone(), gone.clone()]);
         assert_eq!((there, missing), (vec![here], vec![other, gone]));
     }
@@ -175,10 +176,7 @@ mod tests {
         let thumbs = Thumbs::new(send);
         let request = |book: &Path| Request {
             book: book.into(),
-            file: file(
-                &dir.path().join("thumbs"),
-                &item(book, 1),
-            ),
+            file: file(&dir.path().join("thumbs"), &item(book, 1)),
         };
         thumbs.show(vec![request(&good)]);
         thumbs.fill(vec![request(&bad)]);

@@ -49,8 +49,14 @@ pub struct Ends {
 #[derive(Clone)]
 pub(super) enum Closed {
     /// `at` is the picture it showed.
-    Book { tab: Tab, place: usize },
-    Shelf { shelf: Box<Shelf>, place: usize },
+    Book {
+        tab: Tab,
+        place: usize,
+    },
+    Shelf {
+        shelf: Box<Shelf>,
+        place: usize,
+    },
 }
 /// How many closed tabs can come back.
 const CLOSED: usize = 50;
@@ -74,7 +80,9 @@ impl Given {
         }
         let name = path.file_name()?.to_string_lossy().into_owned();
         match path.parent() {
-            Some(folder) if archive::is_picture(&name) => Some(Self::Book(folder.into(), Some(name))),
+            Some(folder) if archive::is_picture(&name) => {
+                Some(Self::Book(folder.into(), Some(name)))
+            }
             _ => (any || archive::is_book(&path)).then_some(Self::Book(path, None)),
         }
     }
@@ -175,9 +183,7 @@ impl State {
         batch(|| {
             self.closed.set(closed);
             match last {
-                Closed::Book { tab, place } => {
-                    self.put_back(tab, place, true)
-                }
+                Closed::Book { tab, place } => self.put_back(tab, place, true),
                 Closed::Shelf { shelf, place } => {
                     self.shelves.update(|s| s.insert(place.min(s.len()), *shelf));
                     self.show_shelf(shelf.id)
@@ -235,9 +241,9 @@ impl State {
         let mut found: Vec<Tab> = self
             .tabs
             .with_untracked(|t| t.iter().filter(|t| same(&t.path, path)).cloned().collect());
-        let last = self.kept.with(|k| {
-            k.seen.iter().rev().find_map(|id| found.iter().position(|t| t.id == *id))
-        });
+        let last = self
+            .kept
+            .with(|k| k.seen.iter().rev().find_map(|id| found.iter().position(|t| t.id == *id)));
         (!found.is_empty()).then(|| found.swap_remove(last.unwrap_or(0)))
     }
     /// Where a tab is in its book, if another has the same book: nothing else
@@ -278,7 +284,9 @@ impl State {
                     }
                     // Opened just now, together with this one.
                     (Some(at), None) => self.tabs.update(|t| {
-                        t.iter_mut().filter(|t| t.id == tab.id).for_each(|t| t.at = Some(at.clone()))
+                        t.iter_mut()
+                            .filter(|t| t.id == tab.id)
+                            .for_each(|t| t.at = Some(at.clone()))
                     }),
                     _ => {}
                 }
@@ -310,7 +318,8 @@ impl State {
             left.retain(|(p, _)| !same(p, &tab.path));
             left.push((tab.path.clone(), page))
         }
-        let at = left.iter().find(|(p, _)| !from_end && same(p, path)).map(|(_, page)| page.clone());
+        let at =
+            left.iter().find(|(p, _)| !from_end && same(p, path)).map(|(_, page)| page.clone());
         let (path, name) = (path.into(), library::name(path));
         self.renew(Tab { path, name, at, from_end, left, look: None, ..tab }, false)
     }
@@ -342,9 +351,7 @@ impl State {
             .title("漫画を開く")
             .filter(FileFilter::new("漫画と画像", extensions))
             .open_files();
-        spawn(async move {
-            self.open_given(answer.await.unwrap_or_default(), false, true).await
-        });
+        spawn(async move { self.open_given(answer.await.unwrap_or_default(), false, true).await });
     }
     /// Files dropped on the window or given at its start: folders dropped on
     /// the shelf are registered, everything else opens.
@@ -434,7 +441,8 @@ mod tests {
         std::fs::create_dir(&folder).unwrap();
         std::fs::write(&book, "").unwrap();
         std::fs::write(&other, "").unwrap();
-        let on_shelf = |paths: &[&PathBuf]| invitation(paths.iter().map(|p| (*p).clone()).collect(), true);
+        let on_shelf =
+            |paths: &[&PathBuf]| invitation(paths.iter().map(|p| (*p).clone()).collect(), true);
         assert_eq!(on_shelf(&[&folder]), "ドロップしてフォルダを登録");
         assert_eq!(on_shelf(&[&book, &other]), "ドロップして開く");
         assert_eq!(on_shelf(&[&book, &folder]), "ドロップしてフォルダを登録し、ファイルを開く");

@@ -111,9 +111,10 @@ pub fn strip(s: State) -> View {
         // are drawn at the end.
         .child(grip(s))
         // The window has no buttons in full screen.
-        .child(when(move || s.full(), move || {
-            view().flex_none().pr(px(size::INSET_STRIP)).child(reader::full_button(s))
-        }))
+        .child(when(
+            move || s.full(),
+            move || view().flex_none().pr(px(size::INSET_STRIP)).child(reader::full_button(s)),
+        ))
         .child(view().flex_none().w(move || window.title_bar().right))
 }
 
@@ -136,12 +137,16 @@ fn tabs(s: State, widths: Widths) -> impl IntoElement {
                 .orientation(nsh_core::geometry::Axis::Horizontal)
                 .accessibility_label("タブ")
                 .flex_row()
-                .child(each(s.shelves, |h: &Shelf| h.id, move |h, _| {
-                    shelf_tab(s, widths, h.get_untracked())
-                }))
-                .child(each(s.tabs, |t: &Tab| t.id, move |t, _| {
-                    book_tab(s, widths, t.get_untracked())
-                })),
+                .child(each(
+                    s.shelves,
+                    |h: &Shelf| h.id,
+                    move |h, _| shelf_tab(s, widths, h.get_untracked()),
+                ))
+                .child(each(
+                    s.tabs,
+                    |t: &Tab| t.id,
+                    move |t, _| book_tab(s, widths, t.get_untracked()),
+                )),
         )
 }
 /// Scrolls to the tab shown, whatever chose it. `offset` is how far the tabs
@@ -165,10 +170,8 @@ fn keep_in_view(s: State, widths: Widths, tabs: ElementRef, offset: Signal<f32>)
             let from = offset.get_untracked();
             let last = (all - room).max(0.);
             // Clear of the fade, where there is more beyond.
-            let to = from
-                .max(end + size::TAB_FADE - room)
-                .min(start - size::TAB_FADE)
-                .clamp(0., last);
+            let to =
+                from.max(end + size::TAB_FADE - room).min(start - size::TAB_FADE).clamp(0., last);
             if (to - from).abs() > 0.5 {
                 tabs.scroll_to(point(px(to), px(0.)), !reduce_motion())
             }
@@ -197,7 +200,8 @@ fn shelf_tab(s: State, widths: Widths, h: Shelf) -> impl IntoElement {
         }),
     };
     dynamic(move || {
-        let close = (!widths.alone.get()).then(|| Rc::new(move || s.close_shelf(h.id)) as Rc<dyn Fn()>);
+        let close =
+            (!widths.alone.get()).then(|| Rc::new(move || s.close_shelf(h.id)) as Rc<dyn Fn()>);
         let tab = ui::strip_tab(
             face.clone(),
             move || h.showing(),

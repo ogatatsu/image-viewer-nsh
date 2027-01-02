@@ -43,7 +43,9 @@ impl State {
         let Some(notice) = self.notice.get_untracked() else { return };
         match notice.back {
             Back::Nothing => {}
-            Back::Move(books) => self.send_off(Move { books: books.to_vec(), from: None, undo: true }),
+            Back::Move(books) => {
+                self.send_off(Move { books: books.to_vec(), from: None, undo: true })
+            }
             Back::Restore(gone) => {
                 if self.busy.get_untracked() {
                     return;

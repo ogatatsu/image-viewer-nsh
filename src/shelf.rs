@@ -53,10 +53,12 @@ pub fn shelf(h: Shelf) -> View {
                         .child(when(h.choosing, move || chooser(h)).otherwise(move || toolbar(h))),
                 )
                 .child(
-                    view().flex_1().min_h_0().flex_row().child(grid::books(h, room)).child(when(
-                        detailed,
-                        move || crate::details::details(h),
-                    )),
+                    view()
+                        .flex_1()
+                        .min_h_0()
+                        .flex_row()
+                        .child(grid::books(h, room))
+                        .child(when(detailed, move || crate::details::details(h))),
                 ),
         )
 }
@@ -71,9 +73,8 @@ fn sidebar(h: Shelf) -> View {
         };
         let at = stored(place);
         let beside = move || s.open_shelf(at.with(|p| p.clone()));
-        let missing = move || {
-            at.with(|p| matches!(p, Place::Folder(f) if s.missing.with(|m| m.contains(f))))
-        };
+        let missing =
+            move || at.with(|p| matches!(p, Place::Folder(f) if s.missing.with(|m| m.contains(f))));
         let many = computed(move || {
             at.with(|p| s.items.with(|items| items.iter().filter(|i| s.is_in(i, p)).count()))
         });
@@ -117,29 +118,31 @@ fn sidebar(h: Shelf) -> View {
         .flex_none()
         .border_r_1()
         .border_color(|| nsh_base::theme().border)
-        .child(
-            scroll().flex_1().child(
-                view().p_2().gap_0p5().child(row(Place::All)).child(row(Place::Favorites)).child(each(
-                    move || s.settings.with(|s| s.folders.clone()),
-                    |f: &PathBuf| f.clone(),
-                    move |f, _| row(Place::Folder(f.get_untracked())),
-                )),
-            ),
-        )
+        .child(scroll().flex_1().child(
+            view().p_2().gap_0p5().child(row(Place::All)).child(row(Place::Favorites)).child(each(
+                move || s.settings.with(|s| s.folders.clone()),
+                |f: &PathBuf| f.clone(),
+                move |f, _| row(Place::Folder(f.get_untracked())),
+            )),
+        ))
         .child(
             view()
                 .p_2()
                 .gap_1()
                 .flex_row()
                 .child(
-                    ui::text_button("フォルダを登録…", Some(Glyph::FolderPlus), false, move || {
-                        s.ask_folders()
-                    })
+                    ui::text_button(
+                        "フォルダを登録…",
+                        Some(Glyph::FolderPlus),
+                        false,
+                        move || s.ask_folders(),
+                    )
                     .flex_1(),
                 )
-                .child(ui::tool(Tool::new("ファイル操作の履歴…", Glyph::History), move || {
-                    s.history_open.set(true)
-                })),
+                .child(ui::tool(
+                    Tool::new("ファイル操作の履歴…", Glyph::History),
+                    move || s.history_open.set(true),
+                )),
         )
 }
 
@@ -167,26 +170,30 @@ fn chooser(h: Shelf) -> View {
         )
         // An icon as elsewhere: the search needs the room in a narrow window.
         .child(
-            ui::tool(
-                Tool::favorite(move || all.get()),
-                move || h.flip_chosen(),
-            )
-            .disabled(move || count.get() == 0),
+            ui::tool(Tool::favorite(move || all.get()), move || h.flip_chosen())
+                .disabled(move || count.get() == 0),
         )
         .child(
             when(h.wide, move || {
                 ui::tools()
                     .child(
-                        ui::text_button("移動…", Some(Glyph::Move), false, move || h.move_chosen())
-                            .disabled(move || !able.get()),
+                        ui::text_button("移動…", Some(Glyph::Move), false, move || {
+                            h.move_chosen()
+                        })
+                        .disabled(move || !able.get()),
                     )
-                    .child(ui::danger_button("削除…", move || able.get(), move || h.delete_chosen()))
+                    .child(ui::danger_button(
+                        "削除…",
+                        move || able.get(),
+                        move || h.delete_chosen(),
+                    ))
             })
             .otherwise(move || {
                 ui::tools()
                     .child(
                         ui::tool(
-                            Tool::new("移動…", Glyph::Move).keys(move || s.key_names(Action::ShelfMove)),
+                            Tool::new("移動…", Glyph::Move)
+                                .keys(move || s.key_names(Action::ShelfMove)),
                             move || h.move_chosen(),
                         )
                         .disabled(move || !able.get()),
@@ -234,7 +241,12 @@ fn toolbar(h: Shelf) -> View {
         .child(ui::tool(
             Tool {
                 label: Rc::new(move || {
-                    if s.scanning.get() { "フォルダを調べています" } else { "再読み込み" }.into()
+                    if s.scanning.get() {
+                        "フォルダを調べています"
+                    } else {
+                        "再読み込み"
+                    }
+                    .into()
                 }),
                 busy: Some(Rc::new(move || s.scanning.get())),
                 ..Tool::new("", Glyph::Refresh).keys(move || s.key_names(Action::Rescan))
@@ -262,9 +274,15 @@ pub fn nothing(h: Shelf) -> impl IntoElement {
                 "漫画のフォルダを登録してください",
                 "登録したフォルダの中にある ZIP・RAR・7z のアーカイブと、画像の入ったフォルダが並びます。ここにフォルダをドロップしても登録できます。",
                 vec![
-                    ui::text_button("フォルダを登録…", Some(Glyph::FolderPlus), true, move || s.ask_folders())
+                    ui::text_button(
+                        "フォルダを登録…",
+                        Some(Glyph::FolderPlus),
+                        true,
+                        move || s.ask_folders(),
+                    )
+                    .into_element(),
+                    ui::text_button("ファイルを開く…", None, false, move || s.ask_books())
                         .into_element(),
-                    ui::text_button("ファイルを開く…", None, false, move || s.ask_books()).into_element(),
                 ],
             )
         } else if s.scanning.get() {
@@ -277,10 +295,17 @@ pub fn nothing(h: Shelf) -> impl IntoElement {
             ui::empty(
                 Glyph::Search,
                 "見つかりません",
-                move || SharedString::from(format!("「{}」を含む本はありません。", h.query.get().trim())),
+                move || {
+                    SharedString::from(format!(
+                        "「{}」を含む本はありません。",
+                        h.query.get().trim()
+                    ))
+                },
                 vec![
-                    ui::text_button("検索を消す", None, false, move || h.query.set(String::new()))
-                        .into_element(),
+                    ui::text_button("検索を消す", None, false, move || {
+                        h.query.set(String::new())
+                    })
+                    .into_element(),
                 ],
             )
         } else if unplugged(h) {
@@ -288,11 +313,16 @@ pub fn nothing(h: Shelf) -> impl IntoElement {
                 Place::Folder(f) => Some(f.clone()),
                 _ => None,
             });
-            let mut about = String::from("ドライブが接続されていないか、フォルダが移動された可能性があります。接続してから、もう一度読み込んでください。");
+            let mut about = String::from(
+                "ドライブが接続されていないか、フォルダが移動された可能性があります。接続してから、もう一度読み込んでください。",
+            );
             if folder.is_some() {
                 about += "もう使わないフォルダは、登録を解除できます。"
             }
-            let again = ui::text_button("再読み込み", Some(Glyph::Refresh), false, move || s.refresh());
+            let again =
+                ui::text_button("再読み込み", Some(Glyph::Refresh), false, move || {
+                    s.refresh()
+                });
             let mut actions = vec![again.into_element()];
             actions.extend(folder.map(|folder| {
                 ui::text_button("登録を解除", None, false, move || {

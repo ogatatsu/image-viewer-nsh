@@ -1,7 +1,7 @@
 //! Bars, panels and what fills a surface.
 use super::icon::{Glyph, icon_of};
-use super::style::{FAST, motion, stage_bg};
 use super::style::size::*;
+use super::style::{FAST, motion, stage_bg};
 use super::text::{body, caption, heading};
 use nsh_base::theme;
 use nsh_core::prelude::*;
@@ -82,9 +82,7 @@ pub fn preview(
             icon_of(glyph, 24., || theme().muted_foreground.opacity(0.6))
         }))
         .child(dynamic(move || {
-            picture().map(|file| {
-                image(file).absolute().inset_0().object_fit(ResizeMode::Contain)
-            })
+            picture().map(|file| image(file).absolute().inset_0().object_fit(ResizeMode::Contain))
         }))
 }
 /// One thing known, under its name.
@@ -110,8 +108,11 @@ pub fn drop_wash(
         .opacity(move || if shown() { 1_f32 } else { 0. })
         .transition_opacity()
         .duration(motion(FAST))
-        .child(when(move || on(), move || {
-            let label = label.clone();
-            heading(move || label())
-        }))
+        .child(when(
+            move || on(),
+            move || {
+                let label = label.clone();
+                heading(move || label())
+            },
+        ))
 }

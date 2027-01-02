@@ -1,6 +1,6 @@
 //! Commands, and the menus that list them.
-use super::style::{pressed_bg, surface};
 use super::style::size::*;
+use super::style::{pressed_bg, surface};
 use super::text::{body, caption};
 use super::tip::with_keys;
 use nsh_base::{ContextMenuElement, context_menu, menu_item, menu_separator, theme};
@@ -48,9 +48,8 @@ impl Command {
 }
 /// `trigger` with its commands on a right click or the menu key.
 pub fn with_menu(trigger: impl IntoElement, commands: Vec<Command>) -> ContextMenuElement {
-    let mut menu = context_menu()
-        .popup_style(|s| surface(s).p_1().min_w(px(MENU)))
-        .trigger(trigger);
+    let mut menu =
+        context_menu().popup_style(|s| surface(s).p_1().min_w(px(MENU))).trigger(trigger);
     for c in commands {
         if c.apart {
             let shown = c.shown.clone();
@@ -60,7 +59,8 @@ pub fn with_menu(trigger: impl IntoElement, commands: Vec<Command>) -> ContextMe
         let shown = c.shown;
         let (run, label, keys, enabled) = (c.run, c.label, c.keys, c.enabled);
         let item = move || {
-            let (run, label, keys, enabled) = (run.clone(), label.clone(), keys.clone(), enabled.clone());
+            let (run, label, keys, enabled) =
+                (run.clone(), label.clone(), keys.clone(), enabled.clone());
             let (named, held) = (label.clone(), keys.clone());
             menu_item()
                 .disabled(move || !enabled())

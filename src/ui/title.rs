@@ -124,7 +124,9 @@ mod tests {
         assert_eq!(fit("[作者] 長い長い題名 第02巻 (特装版)", 7., 1, wide), "[作…第02巻…");
         assert_eq!(fit("第3巻 とても長い副題のある本", 8., 1, wide), "第3巻 とても長…");
         assert_eq!(fit("数のないとても長い題名", 5., 1, wide), "数のないとても長い題名");
-        let long = |n| format!("[作者名] とても長い題名の漫画がどのように見えるかを試す本 第{n}巻 (特装版)");
+        let long = |n| {
+            format!("[作者名] とても長い題名の漫画がどのように見えるかを試す本 第{n}巻 (特装版)")
+        };
         let (a, b) = (fit(&long("01"), 15., 2, wide), fit(&long("11"), 15., 2, wide));
         assert!(a.ends_with("…第01巻 (特装版)") && b.ends_with("…第11巻 (特装版)"), "{a} {b}");
         // The start is as long as the two lines allow.

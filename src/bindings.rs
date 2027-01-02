@@ -20,11 +20,7 @@ pub fn bind_keys(s: State, window: WindowRef) {
         if s.in_dialog() {
             return;
         }
-        if s.active.get().is_none() {
-            bind_shelf(s, &window)
-        } else {
-            bind_book(s, &window)
-        }
+        if s.active.get().is_none() { bind_shelf(s, &window) } else { bind_book(s, &window) }
     });
     effect(move || {
         if !s.in_dialog() && s.active.get().is_some() {

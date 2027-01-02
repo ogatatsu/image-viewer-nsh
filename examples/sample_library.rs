@@ -30,13 +30,16 @@ fn page(book: usize, number: usize, w: u32, h: u32) -> Vec<u8> {
             });
         }
     }
-    let hue = [[214, 73, 51], [48, 99, 142], [0, 121, 140], [237, 174, 73], [120, 80, 160]][book % 5];
+    let hue =
+        [[214, 73, 51], [48, 99, 142], [0, 121, 140], [237, 174, 73], [120, 80, 160]][book % 5];
     // Seven segments: a b c d e f g.
     const DIGITS: [u8; 10] = [0x3f, 0x06, 0x5b, 0x4f, 0x66, 0x6d, 0x7d, 0x07, 0x7f, 0x6f];
     let text = number.to_string();
     let (dw, dh, t) = (w / 8, w / 4, w / 40);
     let left = w / 2 - text.len() as u32 * (dw + t) / 2;
-    fill(left - t * 2, h / 2 - dh, left + text.len() as u32 * (dw + t) + t, h / 2 + dh, &|_, _| [255; 3]);
+    fill(left - t * 2, h / 2 - dh, left + text.len() as u32 * (dw + t) + t, h / 2 + dh, &|_, _| {
+        [255; 3]
+    });
     for (n, c) in text.bytes().enumerate() {
         let (x, y) = (left + n as u32 * (dw + t), h / 2 - dh + t);
         let on = DIGITS[(c - b'0') as usize];
@@ -66,7 +69,9 @@ fn pages(book: usize, count: usize) -> Vec<(String, Vec<u8>)> {
     let mut out = vec![];
     std::thread::scope(|s| {
         let threads: Vec<_> = (0..8)
-            .map(|t| s.spawn(move || (1..=count).filter(|n| n % 8 == t).map(make).collect::<Vec<_>>()))
+            .map(|t| {
+                s.spawn(move || (1..=count).filter(|n| n % 8 == t).map(make).collect::<Vec<_>>())
+            })
             .collect();
         threads.into_iter().for_each(|t| out.extend(t.join().unwrap()));
     });
@@ -82,7 +87,8 @@ fn main() {
     let root = Path::new(&root);
     std::fs::create_dir_all(root.join("連載")).unwrap();
     for book in 0..12 {
-        let file = std::fs::File::create(root.join(format!("連載/星降る街の物語 第{}巻.zip", book + 1)));
+        let file =
+            std::fs::File::create(root.join(format!("連載/星降る街の物語 第{}巻.zip", book + 1)));
         let mut zip = zip::ZipWriter::new(file.unwrap());
         let options = zip::write::SimpleFileOptions::default()
             .compression_method(zip::CompressionMethod::Stored);
@@ -98,7 +104,8 @@ fn main() {
     if rar.exists() {
         let temp = tempfile::tempdir().unwrap();
         folder(temp.path(), &pages(4, 60));
-        for (name, solid) in [("短編集 RAR版.rar", "-s-"), ("短編集 ソリッドRAR版.cbr", "-s")] {
+        for (name, solid) in [("短編集 RAR版.rar", "-s-"), ("短編集 ソリッドRAR版.cbr", "-s")]
+        {
             let done = std::process::Command::new(rar)
                 .current_dir(temp.path())
                 .args(["a", "-idq", solid, "-m3"])

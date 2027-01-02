@@ -17,7 +17,8 @@ fn a_cover_is_shown_only_once_it_is_made_again() -> Result<(), String> {
     zip(&book, &[(70, 100)]);
     keep_data_with(data.path(), library.path());
     let made = || {
-        let files = std::fs::read_dir(data.path().join("cache/thumbs")).into_iter().flatten().flatten();
+        let files =
+            std::fs::read_dir(data.path().join("cache/thumbs")).into_iter().flatten().flatten();
         files.filter(|f| f.path().extension().is_some_and(|e| e == "jpg")).count()
     };
     let mut app = start();

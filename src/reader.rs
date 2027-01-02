@@ -2,8 +2,8 @@
 //!
 //! The spreads beside the one shown are mounted under it with their pictures
 //! loaded, so turning the page only changes which one is opaque.
-use crate::data::library;
 use crate::data::archive::{Book, Error, page_named};
+use crate::data::library;
 use crate::data::loader::{self, News, Start, Want};
 use crate::data::spread::{Place, Size as PageSize, Spread, pair, place};
 use crate::keys::Action;
@@ -539,24 +539,24 @@ fn follow(
     shown: Option<Spread>,
     ready: &HashMap<usize, u64>,
 ) -> Option<Spread> {
-        let target = *spreads.get(to)?;
-        if shown == Some(target) {
-            return shown;
+    let target = *spreads.get(to)?;
+    if shown == Some(target) {
+        return shown;
+    }
+    let ready = |s: &Spread| s.pages().all(|p| ready.contains_key(&p));
+    let from = shown.and_then(|s| spreads.iter().position(|t| *t == s));
+    match from {
+        _ if ready(&target) => Some(target),
+        // A key held down passes pages faster than they are drawn.
+        Some(from) if from.abs_diff(to) <= 4 => {
+            let step = if to > from { 1isize } else { -1 };
+            (1..from.abs_diff(to))
+                .map(|n| spreads[to.saturating_add_signed(-step * n as isize)])
+                .find(ready)
         }
-        let ready = |s: &Spread| s.pages().all(|p| ready.contains_key(&p));
-        let from = shown.and_then(|s| spreads.iter().position(|t| *t == s));
-        match from {
-            _ if ready(&target) => Some(target),
-            // A key held down passes pages faster than they are drawn.
-            Some(from) if from.abs_diff(to) <= 4 => {
-                let step = if to > from { 1isize } else { -1 };
-                (1..from.abs_diff(to))
-                    .map(|n| spreads[to.saturating_add_signed(-step * n as isize)])
-                    .find(ready)
-            }
-            _ => None,
-        }
-        .or(shown)
+        _ => None,
+    }
+    .or(shown)
 }
 impl Reader {
     /// The spreads with layers: the shown one and those a turn away.
@@ -646,23 +646,19 @@ pub fn book_view(state: State, tab: Tab) -> View {
                 .top(room)
                 .bottom(below),
         )
-        .child(
-            keyed_bar(state, Edge::Bottom, move || {
-                controls(r)
-                    // Nothing to turn in a book that did not open.
-                    .style_when(move || r.sizes.with(|s| s.is_empty()), |s| s.hidden())
-                    .absolute()
-                    .left(px(0.))
-                    .right(px(0.))
-                    .bottom(px(0.))
-                    .translate_y(move || {
-                        px(if state.bar_out(Edge::Bottom) { 0. } else { size::BAR })
-                    })
-                    .transition_transform()
-                    .duration(ui::motion(ui::MEDIUM))
-                    .ease_out()
-            }),
-        )
+        .child(keyed_bar(state, Edge::Bottom, move || {
+            controls(r)
+                // Nothing to turn in a book that did not open.
+                .style_when(move || r.sizes.with(|s| s.is_empty()), |s| s.hidden())
+                .absolute()
+                .left(px(0.))
+                .right(px(0.))
+                .bottom(px(0.))
+                .translate_y(move || px(if state.bar_out(Edge::Bottom) { 0. } else { size::BAR }))
+                .transition_transform()
+                .duration(ui::motion(ui::MEDIUM))
+                .ease_out()
+        }))
         .child(dynamic(move || r.offered.get().map(|way| offer(r, way))))
 }
 /// The book past the end of this one, or that there is none.
@@ -678,7 +674,13 @@ fn offer(r: Reader, way: isize) -> View {
         }
     };
     let name = library::name(&path);
-    ui::offer(kind, name, "もう一度めくると開きます", move || r.pass_on(path.clone(), way < 0), over)
+    ui::offer(
+        kind,
+        name,
+        "もう一度めくると開きます",
+        move || r.pass_on(path.clone(), way < 0),
+        over,
+    )
 }
 
 /// What the menu on the pages does: what the one on the shelf does to a book.
@@ -742,9 +744,7 @@ fn stage(r: Reader) -> View {
             r.wake()
         }
     });
-    let hides = move || {
-        r.still.get() && r.state.full() && r.state.peek.get().is_none()
-    };
+    let hides = move || r.still.get() && r.state.full() && r.state.peek.get().is_none();
     let half = move || r.stage.get_untracked().0 / 2.;
     view()
         .overflow_hidden()
@@ -756,11 +756,7 @@ fn stage(r: Reader) -> View {
         .on_press(move |e: &PressEvent| {
             r.state.at_bars.set(None);
             // A screen reader presses no side.
-            if e.clicks == 0 {
-                r.turn(1)
-            } else {
-                r.toward(f32::from(e.position.x) < half())
-            }
+            if e.clicks == 0 { r.turn(1) } else { r.toward(f32::from(e.position.x) < half()) }
         })
         .on_aux_click(move |e: &AuxClickEvent| match e.button {
             AuxClickButton::Back => r.turn(-1),
@@ -847,9 +843,7 @@ fn slot(r: Reader, spread: Spread, page: usize, number: u64) -> View {
     let wanted = computed(move || want(&at(r.rested.get())));
     // The last picture that was drawn stays until the next one is.
     let drawn = signal(None::<Want>);
-    let failed = computed(move || {
-        r.pictures.with(|p| matches!(p.get(&wanted.get()), Some(None)))
-    });
+    let failed = computed(move || r.pictures.with(|p| matches!(p.get(&wanted.get()), Some(None))));
     let is_ready = move || {
         r.ready.update(|ready| {
             ready.insert(page, number);
@@ -868,9 +862,8 @@ fn slot(r: Reader, spread: Spread, page: usize, number: u64) -> View {
         }
         out
     };
-    let points = move |pixels: fn(&Place) -> u32| {
-        move || px(pixels(&now.get()) as f32 / r.scale.get())
-    };
+    let points =
+        move |pixels: fn(&Place) -> u32| move || px(pixels(&now.get()) as f32 / r.scale.get());
     view()
         .absolute()
         .left(points(|p| p.x))
@@ -878,29 +871,38 @@ fn slot(r: Reader, spread: Spread, page: usize, number: u64) -> View {
         .w(points(|p| p.w))
         .h(points(|p| p.h))
         .label(format!("{} ページ", page + 1))
-        .child(each(versions, |w: &Want| *w, move |w, _| {
-            let w = w.get_untracked();
-            let source = r.pictures.with_untracked(|p| p.get(&w).cloned().flatten());
-            source.map(|source| {
-                // A load that is never reported must not hold the page back.
-                set_timeout(UNTOLD, is_ready);
-                image(source)
-                    .absolute()
-                    .inset_0()
-                    .object_fit(ResizeMode::Stretch)
-                    .fade_duration(0.)
-                    .on_load(move |_: &Size<DevicePixels>| {
-                        drawn.set(Some(w));
-                        is_ready()
-                    })
-                    .on_error(move |e: &str| {
-                        log::warn!("page {page}: {e}");
-                        is_ready()
-                    })
-            })
-        }))
+        .child(each(
+            versions,
+            |w: &Want| *w,
+            move |w, _| {
+                let w = w.get_untracked();
+                let source = r.pictures.with_untracked(|p| p.get(&w).cloned().flatten());
+                source.map(|source| {
+                    // A load that is never reported must not hold the page back.
+                    set_timeout(UNTOLD, is_ready);
+                    image(source)
+                        .absolute()
+                        .inset_0()
+                        .object_fit(ResizeMode::Stretch)
+                        .fade_duration(0.)
+                        .on_load(move |_: &Size<DevicePixels>| {
+                            drawn.set(Some(w));
+                            is_ready()
+                        })
+                        .on_error(move |e: &str| {
+                            log::warn!("page {page}: {e}");
+                            is_ready()
+                        })
+                })
+            },
+        ))
         .child(when(failed, move || {
-            ui::empty(Glyph::Alert, format!("{} ページ", page + 1), "この画像は読み込めません", vec![])
+            ui::empty(
+                Glyph::Alert,
+                format!("{} ページ", page + 1),
+                "この画像は読み込めません",
+                vec![],
+            )
         }))
 }
 /// What covers the stage while there is no page to show.
@@ -908,12 +910,14 @@ fn message(r: Reader) -> Option<AnyElement> {
     match r.phase.get() {
         Phase::Failed(e) => {
             let id = r.tab.with(|t| t.id);
-            let close = ui::text_button("タブを閉じる", None, false, move || r.state.close(id));
+            let close =
+                ui::text_button("タブを閉じる", None, false, move || r.state.close(id));
             let path = r.tab.with(|t| t.path.clone());
             let shown = path.clone();
-            let reveal = ui::text_button("エクスプローラーで表示", None, false, move || {
-                r.state.reveal(shown.clone())
-            });
+            let reveal =
+                ui::text_button("エクスプローラーで表示", None, false, move || {
+                    r.state.reveal(shown.clone())
+                });
             // On the sides they are on at the ends of the slider.
             let rtl = r.rtl.get();
             let step = |left: bool| {
@@ -928,9 +932,10 @@ fn message(r: Reader) -> Option<AnyElement> {
             let mut actions = vec![close.into_element(), reveal.into_element()];
             // A folder's default app is Explorer, which is there already.
             if e != Error::EmptyFolder {
-                let outside = ui::text_button("標準のアプリで開く", None, false, move || {
-                    r.state.open_outside(path.clone())
-                });
+                let outside =
+                    ui::text_button("標準のアプリで開く", None, false, move || {
+                        r.state.open_outside(path.clone())
+                    });
                 actions.insert(1, outside.into_element());
                 let delete = ui::danger_button("ファイルを削除…", || true, move || r.delete());
                 actions.push(delete.into_element())
@@ -942,10 +947,10 @@ fn message(r: Reader) -> Option<AnyElement> {
                     explain(&e),
                     vec![step(true), step(false)],
                 )
-                    .child(ui::choices(actions))
-                    .absolute()
-                    .inset_0()
-                    .into_element(),
+                .child(ui::choices(actions))
+                .absolute()
+                .inset_0()
+                .into_element(),
             )
         }
         _ if r.shown.with(|s| s.is_none()) => {
@@ -981,10 +986,7 @@ fn controls(r: Reader) -> View {
     let double = move || state.settings.with(|s| s.double);
     ui::bar()
         .gap_3()
-        .child(
-            ui::caption(move || r.pages())
-            .min_w(px(84.)),
-        )
+        .child(ui::caption(move || r.pages()).min_w(px(84.)))
         .child(beyond(r, true))
         .child(ui::page_slider(
             move || r.slid() as f64,
@@ -1012,7 +1014,8 @@ fn controls(r: Reader) -> View {
                 ui::tool(
                     Tool {
                         selected: Some(Rc::new(favorite)),
-                        ..Tool::favorite(favorite).keys(move || state.key_names(Action::BookFavorite))
+                        ..Tool::favorite(favorite)
+                            .keys(move || state.key_names(Action::BookFavorite))
                     },
                     move || r.flip_favorite(),
                 )
@@ -1073,11 +1076,7 @@ pub fn full_button(state: State) -> impl IntoElement {
 /// A bar that full screen puts away, but not while the keyboard is in it. A
 /// press there gives it the focus too, and does not hold it: the pointer has
 /// the bar out by then.
-pub fn keyed_bar(
-    state: State,
-    edge: Edge,
-    bar: impl Fn() -> View + 'static,
-) -> impl IntoElement {
+pub fn keyed_bar(state: State, edge: Edge, bar: impl Fn() -> View + 'static) -> impl IntoElement {
     ui::while_out(move || state.bar_out(edge), move || keyed(state, edge, bar()))
 }
 fn keyed(state: State, edge: Edge, bar: View) -> View {

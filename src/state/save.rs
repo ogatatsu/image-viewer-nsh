@@ -94,7 +94,9 @@ impl State {
             saving.take(turn, || {
                 let free = |path: &PathBuf| !unread.contains(path);
                 let all = [
-                    Some(paths.favorites()).filter(free).is_none_or(|p| store::save(&p, &favorites)),
+                    Some(paths.favorites())
+                        .filter(free)
+                        .is_none_or(|p| store::save(&p, &favorites)),
                     Some(paths.settings()).filter(free).is_none_or(|p| store::save(&p, &settings)),
                     Some(paths.reading()).filter(free).is_none_or(|p| store::save(&p, &reading)),
                 ];

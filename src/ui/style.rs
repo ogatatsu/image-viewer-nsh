@@ -1,8 +1,8 @@
 //! The app's sizes, colors and motion, and what its controls draw alike.
-use size::*;
 use nsh_base::theme;
 use nsh_core::element::{AdaptiveColor, StyleRefinement};
 use nsh_core::prelude::*;
+use size::*;
 
 /// The one size scale (DESIGN.md).
 pub mod size {
@@ -116,9 +116,7 @@ pub(super) fn clear() -> AdaptiveColor {
     theme().muted.opacity(0.)
 }
 pub(super) fn ring(s: StyleRefinement) -> StyleRefinement {
-    s.outline(px(RING))
-        .outline_offset(px(-1.))
-        .outline_color(|| theme().ring)
+    s.outline(px(RING)).outline_offset(px(-1.)).outline_color(|| theme().ring)
 }
 pub(super) fn surface<S: Styled>(s: S) -> S {
     s.rounded(px(RADIUS))

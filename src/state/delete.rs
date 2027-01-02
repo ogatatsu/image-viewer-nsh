@@ -43,13 +43,15 @@ fn question(books: &[Item], plans: &[Plan]) -> String {
 /// Tells of the books that were not deleted, and why.
 async fn tell_undeleted(failed: &[(&Item, Failure)]) {
     let names = listed(failed.iter().map(|(b, _)| b.name.as_str()), NAMED);
-    let why: Vec<_> = [Failure::Torn, Failure::NoBin, Failure::Away, Failure::Changed, Failure::Other]
-        .into_iter()
-        .filter(|kind| failed.iter().any(|(_, f)| f == kind))
-        .map(Failure::why)
-        .collect();
+    let why: Vec<_> =
+        [Failure::Torn, Failure::NoBin, Failure::Away, Failure::Changed, Failure::Other]
+            .into_iter()
+            .filter(|kind| failed.iter().any(|(_, f)| f == kind))
+            .map(Failure::why)
+            .collect();
     let why = why.join("\n");
-    ask::tell(format!("{}冊を削除できませんでした", failed.len()), format!("{names}\n\n{why}")).await
+    ask::tell(format!("{}冊を削除できませんでした", failed.len()), format!("{names}\n\n{why}"))
+        .await
 }
 /// Tells of the books that did not come back, and why.
 async fn tell_unrestored(failed: &[(&Item, InBin)]) {
@@ -73,11 +75,18 @@ fn about(books: &[Item], plans: &[Plan]) -> String {
     parts.push("ファイルをWindowsのごみ箱へ移します。ごみ箱から元に戻せます。".into());
     for plan in plans.iter().filter(|p| !p.is_folder && p.files.len() > 1) {
         let name = library::name(&plan.book);
-        parts.push(format!("「{name}」は分割RARのため、{}個のファイルをまとめて移します。", plan.files.len()))
+        parts.push(format!(
+            "「{name}」は分割RARのため、{}個のファイルをまとめて移します。",
+            plan.files.len()
+        ))
     }
     // The pictures that go with their folder, or out of it.
     let count = |keeps: bool| {
-        plans.iter().filter(|p| p.keeps_folder == keeps).filter_map(|p| p.pictures()).reduce(|a, b| a + b)
+        plans
+            .iter()
+            .filter(|p| p.keeps_folder == keeps)
+            .filter_map(|p| p.pictures())
+            .reduce(|a, b| a + b)
     };
     if let Some(n) = count(false) {
         parts.push(format!("画像フォルダは、中の画像{n}枚ごとフォルダ全体を移します。"))
@@ -259,7 +268,8 @@ impl State {
             why: d.err().map(|f| f.why().into()),
         });
         self.log(entries.collect()).await;
-        let back: Vec<_> = books.iter().zip(&done).filter(|(_, d)| d.is_ok()).map(|(b, _)| b).collect();
+        let back: Vec<_> =
+            books.iter().zip(&done).filter(|(_, d)| d.is_ok()).map(|(b, _)| b).collect();
         let failed: Vec<_> =
             books.iter().zip(&done).filter_map(|(b, d)| Some((&b.book, d.err()?))).collect();
         // A scan under way may not have seen them.
@@ -267,7 +277,11 @@ impl State {
         batch(|| {
             // Their thumbnails may have been removed: they are looked for again.
             let covers: Vec<_> = back.iter().map(|b| self.cover_file(&b.book)).collect();
-            self.covers.update(|c| covers.iter().for_each(|f| { c.remove(f); }));
+            self.covers.update(|c| {
+                covers.iter().for_each(|f| {
+                    c.remove(f);
+                })
+            });
             self.items.update(|items| {
                 let new = back.iter().filter(|b| b.on_shelf).map(|b| &b.book);
                 let new: Vec<_> = new.filter(|b| !items.iter().any(|i| i.path == b.path)).collect();
