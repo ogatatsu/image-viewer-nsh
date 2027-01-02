@@ -1,5 +1,6 @@
 //! What is done to the books' files: where they are to go, how far a move
 //! is, how it ended, and the list of all of it.
+use crate::ask;
 use crate::data::clock;
 use crate::data::history::{self, Act, Entry};
 use crate::data::library;
@@ -43,7 +44,7 @@ pub fn picker(s: State, pick: Pick) -> impl IntoElement {
     }
     if let Some(first) = open.first().copied() {
         // Once the dialog has given the focus to its first button.
-        drop(set_timeout(Duration::from_millis(30), move || first.focus()))
+        ui::after_focus(move || first.focus())
     }
     let options = KeyOptions { when: When::Always, repeat: true, ..Default::default() };
     for (key, by) in [("up", -1), ("down", 1)] {
@@ -324,24 +325,20 @@ pub fn history(s: State) -> impl IntoElement {
     let close = move || s.history_open.set(false);
     let clear = move || {
         spawn(async move {
-            let answer = nsh_base::alert_dialog()
-                .title("ファイル操作の履歴をすべて消しますか？")
-                .description("消した履歴は元に戻せません。本のファイルはそのまま残ります。")
-                .cancel("cancel", "キャンセル")
-                .destructive("clear", "履歴を消す")
-                .close_on_escape(true)
-                .show()
-                .await;
-            if !answer.is_ok_and(|a| a.action.as_deref() == Some("clear")) || s.clear_log().await {
+            let go = ask::confirm(
+                "ファイル操作の履歴をすべて消しますか？",
+                "消した履歴は元に戻せません。本のファイルはそのまま残ります。",
+                "キャンセル",
+                "履歴を消す",
+            );
+            if !go.await || s.clear_log().await {
                 return;
             }
-            let _ = nsh_base::alert_dialog()
-                .title("履歴を消せませんでした")
-                .description("ほかのアプリが履歴のファイルを使っている可能性があります。しばらくしてから、もう一度お試しください。")
-                .cancel("ok", "閉じる")
-                .close_on_escape(true)
-                .show()
-                .await;
+            ask::tell(
+                "履歴を消せませんでした",
+                "ほかのアプリが履歴のファイルを使っている可能性があります。しばらくしてから、もう一度お試しください。",
+            )
+            .await;
         });
     };
     let rows = move || {

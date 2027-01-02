@@ -1,4 +1,5 @@
 //! The dialog that changes the commands' keys.
+use crate::ask;
 use crate::keys::{self, Action, Area, Pressed};
 use crate::state::State;
 use crate::ui::{self, Glyph, Tool};
@@ -6,7 +7,6 @@ use nsh_core::KeyEvent;
 use nsh_core::keymap::Keystroke;
 use nsh_core::prelude::*;
 use std::rc::Rc;
-use std::time::Duration;
 
 /// What the row of a command says under it.
 #[derive(Clone, PartialEq)]
@@ -49,15 +49,13 @@ pub fn dialog(s: State) -> impl IntoElement {
         ui::foot()
             .child(ui::text_button("すべて初期設定に戻す…", None, false, move || {
                 spawn(async move {
-                    let answer = nsh_base::alert_dialog()
-                        .title("すべてのショートカットを初期設定に戻しますか？")
-                        .description("変更した割り当ては失われます。")
-                        .cancel("cancel", "キャンセル")
-                        .destructive("reset", "初期設定に戻す")
-                        .close_on_escape(true)
-                        .show()
-                        .await;
-                    if answer.is_ok_and(|a| a.action.as_deref() == Some("reset")) {
+                    let go = ask::confirm(
+                        "すべてのショートカットを初期設定に戻しますか？",
+                        "変更した割り当ては失われます。",
+                        "キャンセル",
+                        "初期設定に戻す",
+                    );
+                    if go.await {
                         e.note.set(None);
                         s.change_keys(|k| k.clear())
                     }
@@ -77,7 +75,7 @@ fn row(e: Editor, action: Action) -> View {
     // The button is back in a moment, and with it the focus.
     let done = move || {
         e.recording.set(None);
-        drop(set_timeout(Duration::from_millis(30), move || add.focus()))
+        ui::after_focus(move || add.focus())
     };
     let give = move |key: Keystroke| {
         e.note.set(None);

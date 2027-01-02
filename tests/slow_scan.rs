@@ -1,9 +1,9 @@
 //! A folder that takes a while to read. By itself in a file: every scan of the
 //! process is made slow, and the data directory is named in its environment.
-use nsh_app_image_viewer_nsh::App;
+mod common;
+
+use common::*;
 use nsh_app_image_viewer_nsh::data::library::SLOWLY;
-use nsh_engine::{EngineConfig, Environment, Os, Points, Root, Size};
-use nsh_testing::Headless;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
@@ -14,17 +14,8 @@ fn the_key_pressed_again_does_not_pile_up_scans() -> Result<(), String> {
     let (data, library) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     let book = |n: usize| std::fs::write(library.path().join(format!("本 {n}.zip")), "junk").unwrap();
     book(1);
-    let settings = serde_json::json!({ "folders": [library.path()] });
-    std::fs::write(data.path().join("settings.json"), settings.to_string()).unwrap();
-    // SAFETY: the only test of this process, before the app has threads.
-    unsafe { std::env::set_var("IMAGE_VIEWER_DATA", data.path()) };
-    let environment = Environment { os: Os::Windows, ..Environment::default() };
-    let mut app = Headless::start(EngineConfig {
-        environment,
-        viewport: Size { width: Points(1200.), height: Points(800.) },
-        ..EngineConfig::new(Root::of::<App>())
-    })
-    .unwrap();
+    keep_data_with(data.path(), library.path());
+    let mut app = start();
     let soon = Duration::from_secs(10);
     app.wait_for_within("label:本 1", soon)?;
     assert_eq!(begun(), 1);

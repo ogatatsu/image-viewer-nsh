@@ -171,11 +171,7 @@ fn chooser(h: Shelf) -> View {
         // An icon as elsewhere: the search needs the room in a narrow window.
         .child(
             ui::tool(
-                Tool {
-                    label: Rc::new(move || ui::favorite_label(all.get()).into()),
-                    glyph: Rc::new(move || if all.get() { Glyph::Starred } else { Glyph::Star }),
-                    ..Tool::new("", Glyph::Star)
-                },
+                Tool::favorite(move || all.get()),
                 move || h.flip_chosen(),
             )
             .disabled(move || count.get() == 0),

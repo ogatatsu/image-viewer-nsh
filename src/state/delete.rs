@@ -2,6 +2,7 @@
 use super::notice::{Back, NAMED, Notice, listed};
 use super::tabs::Tab;
 use super::{State, now, same};
+use crate::ask;
 use crate::data::history::{Act, Entry};
 use crate::data::library::{self, Item};
 use crate::data::trash::{self, Binned, Failure, Kept as InBin, Plan};
@@ -84,13 +85,11 @@ impl State {
             books.into_iter().zip(plans).filter(|(_, p)| !p.files.is_empty()).unzip();
         if books.is_empty() {
             self.rescan();
-            let _ = nsh_base::alert_dialog()
-                .title("削除できる画像がありません")
-                .description("フォルダに画像がないか、フォルダを読み取れません。ファイルは何も移していません。")
-                .cancel("ok", "閉じる")
-                .close_on_escape(true)
-                .show()
-                .await;
+            ask::tell(
+                "削除できる画像がありません",
+                "フォルダに画像がないか、フォルダを読み取れません。ファイルは何も移していません。",
+            )
+            .await;
             return;
         }
         let title = match &books[..] {
@@ -101,14 +100,8 @@ impl State {
             [one] => format!("「{}」を削除しますか？", one.name),
             many => format!("{}冊を削除しますか？", many.len()),
         };
-        let answer = nsh_base::alert_dialog()
-            .title(title)
-            .description(about(&books, &plans))
-            .cancel("cancel", "キャンセル")
-            .destructive("delete", "ごみ箱へ移す")
-            .close_on_escape(true)
-            .show();
-        if !answer.await.is_ok_and(|a| a.action.as_deref() == Some("delete")) {
+        let go = ask::confirm(title, about(&books, &plans), "キャンセル", "ごみ箱へ移す");
+        if !go.await {
             return;
         }
         // An open book has its file open. Each tab with its place, and at the
@@ -147,7 +140,7 @@ impl State {
                 Some(Gone { book: b.clone(), bin: d.as_ref().ok()?.clone(), on_shelf })
             })
             .collect();
-        let mut closed = vec![];
+        let stays = |path: &Path| failed.iter().any(|(b, _)| same(&b.path, path));
         batch(|| {
             self.items.update(|i| {
                 *i = Rc::new(i.iter().filter(|i| !gone.contains(&i.path)).cloned().collect())
@@ -163,23 +156,9 @@ impl State {
                 }
             }
             // What is still there opens again, where it was among the others.
-            let again = self.tabs.get_untracked();
-            let mut less = 0;
-            for (place, tab) in open {
-                if !failed.iter().any(|(b, _)| same(&b.path, &tab.path)) {
-                    less += 1;
-                    closed.push((place, tab));
-                    continue;
-                }
-                let shown = active == Some(tab.id);
-                // Unless it was opened again meanwhile.
-                if again.iter().any(|t| same(&t.path, &tab.path)) {
-                    less += 1;
-                    continue;
-                }
-                self.put_back(tab, place - less, shown)
-            }
+            self.reopen(&open, stays, active)
         });
+        let closed: Vec<_> = open.into_iter().filter(|(_, t)| !stays(&t.path)).collect();
         self.rescan();
         // The window stays to tell of what did not go.
         if !failed.is_empty() {
@@ -194,13 +173,7 @@ impl State {
                 .map(Failure::why)
                 .collect();
             let why = why.join("\n");
-            let _ = nsh_base::alert_dialog()
-                .title(format!("{}冊を削除できませんでした", failed.len()))
-                .description(format!("{names}\n\n{why}"))
-                .cancel("ok", "閉じる")
-                .close_on_escape(true)
-                .show()
-                .await;
+            ask::tell(format!("{}冊を削除できませんでした", failed.len()), format!("{names}\n\n{why}")).await;
         }
         let text = match &deleted[..] {
             _ if self.closing.get_untracked() => return,
@@ -249,17 +222,8 @@ impl State {
             });
             // Shown again if nothing else was chosen since.
             let stayed = self.active.get_untracked() == *is;
-            let again = self.tabs.get_untracked();
-            let mut less = 0;
-            for (place, tab) in open {
-                let is_back = back.iter().any(|b| same(&b.book.path, &tab.path));
-                // It may have been opened again before this one was.
-                if !is_back || again.iter().any(|t| same(&t.path, &tab.path)) {
-                    less += 1;
-                    continue;
-                }
-                self.put_back(tab.clone(), place - less, stayed && *was == Some(tab.id))
-            }
+            let is_back = |path: &Path| back.iter().any(|b| same(&b.book.path, path));
+            self.reopen(open, is_back, was.filter(|_| stayed))
         });
         // As in deleting.
         if !failed.is_empty() {
@@ -279,13 +243,7 @@ impl State {
                     some.then(|| format!("{}\n{}", kind.why(), listed(names.into_iter(), NAMED)))
                 })
                 .collect();
-            let _ = nsh_base::alert_dialog()
-                .title(format!("{}冊をごみ箱から戻せませんでした", failed.len()))
-                .description(about.join("\n\n"))
-                .cancel("ok", "閉じる")
-                .close_on_escape(true)
-                .show()
-                .await;
+            ask::tell(format!("{}冊をごみ箱から戻せませんでした", failed.len()), about.join("\n\n")).await;
         }
         let text = match &back[..] {
             [] => return,

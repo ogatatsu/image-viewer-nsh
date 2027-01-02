@@ -1,10 +1,11 @@
 //! A start with the books of the last one, before the folders are read. By
 //! itself in a file: it names its data directory in the environment, which is
 //! the whole process's.
-use nsh_app_image_viewer_nsh::App;
+mod common;
+
+use common::*;
 use nsh_app_image_viewer_nsh::data::library::scan;
-use nsh_engine::{EngineConfig, Environment, Os, Points, Root, Size};
-use nsh_testing::Headless;
+use nsh_engine::Os;
 use std::time::Duration;
 
 #[test]
@@ -19,17 +20,10 @@ fn no_book_known_from_the_last_start_is_left_out() -> Result<(), String> {
     items.sort_by_key(|i| i.name.trim_start_matches("本 ").parse::<u32>().unwrap());
     std::fs::create_dir_all(data.path().join("cache")).unwrap();
     std::fs::write(data.path().join("cache/shelf.json"), serde_json::to_vec(&items).unwrap()).unwrap();
-    // SAFETY: the only test of this process, before the app has threads.
-    unsafe { std::env::set_var("IMAGE_VIEWER_DATA", data.path()) };
+    keep_data_in(data.path());
     // Which one was left out went by the size of the window.
     for (width, height) in [(700., 600.), (1200., 862.), (1500., 1000.), (1888., 1150.)] {
-        let environment = Environment { os: Os::Windows, ..Environment::default() };
-        let mut app = Headless::start(EngineConfig {
-            environment,
-            viewport: Size { width: Points(width), height: Points(height) },
-            ..EngineConfig::new(Root::of::<App>())
-        })
-        .unwrap();
+        let mut app = start_with(Os::Windows, (width, height));
         app.wait_for("label:本 1")?;
         app.wait(Duration::from_millis(300))?;
         let made = |n: usize| app.screen().count(&format!("label:本 {n}")).map(|c| c > 0);

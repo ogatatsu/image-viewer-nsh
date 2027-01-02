@@ -1,26 +1,22 @@
 //! A book deleted as it is read and taken back, where a scan takes a while, and
 //! a history that cannot be cleared. By itself in a file: every scan of the
 //! process is made slow, and the data directory is named in its environment.
-use nsh_app_image_viewer_nsh::App;
+mod common;
+
+use common::*;
 use nsh_app_image_viewer_nsh::data::library::SLOWLY;
 use nsh_app_image_viewer_nsh::data::trash::STAND_IN;
 use nsh_app_image_viewer_nsh::data::{clock, history};
-use nsh_engine::{EngineConfig, Environment, Os, Points, Root, Size};
-use nsh_testing::{DialogAnswer, Headless};
+use nsh_testing::Headless;
 use std::io::Write;
 use std::os::windows::fs::OpenOptionsExt;
 use std::sync::atomic::AtomicUsize;
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, SystemTime};
 
 const SOON: Duration = Duration::from_secs(20);
 
-fn answer(app: &mut Headless, title: &str, button: &str) -> Result<(), String> {
-    let end = Instant::now() + SOON;
-    while app.pending_dialog().is_none() && Instant::now() < end {
-        app.wait(Duration::from_millis(20))?;
-    }
-    assert_eq!(app.pending_dialog().and_then(|d| d.title.clone()).as_deref(), Some(title));
-    app.answer_dialog(DialogAnswer::Press(button.into()))
+fn answer(app: &mut Headless, title: &str, button: &str) -> Test {
+    answer_within(app, SOON, title, button)
 }
 
 #[test]
@@ -38,17 +34,8 @@ fn a_book_deleted_as_it_is_read_comes_back_as_it_was() -> Result<(), String> {
     let file = zip.finish().unwrap();
     file.set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(changed)).unwrap();
     drop(file);
-    let settings = serde_json::json!({ "folders": [library.path()] });
-    std::fs::write(data.path().join("settings.json"), settings.to_string()).unwrap();
-    // SAFETY: the only test of this process, before the app has threads.
-    unsafe { std::env::set_var("IMAGE_VIEWER_DATA", data.path()) };
-    let environment = Environment { os: Os::Windows, ..Environment::default() };
-    let mut app = Headless::start(EngineConfig {
-        environment,
-        viewport: Size { width: Points(1200.), height: Points(800.) },
-        ..EngineConfig::new(Root::of::<App>())
-    })
-    .unwrap();
+    keep_data_with(data.path(), library.path());
+    let mut app = start();
     app.answer_dialogs_myself();
     app.wait_for_within("label:本 1", SOON)?;
     app.wait_for_gone("label:フォルダを調べています", SOON)?;
@@ -69,10 +56,7 @@ fn a_book_deleted_as_it_is_read_comes_back_as_it_was() -> Result<(), String> {
 
     // Another program holds the history: it is told that it stays.
     let path = data.path().join("history.jsonl");
-    let end = Instant::now() + SOON;
-    while history::read(&path).map_or(0, |h| h.len()) < 2 && Instant::now() < end {
-        app.wait(Duration::from_millis(20))?;
-    }
+    until(&mut app, SOON, |_| history::read(&path).is_ok_and(|h| h.len() >= 2))?;
     let held = std::fs::OpenOptions::new().read(true).share_mode(1).open(&path).unwrap();
     app.press("label:ファイル操作の履歴…")?;
     app.press("履歴を消す…")?;

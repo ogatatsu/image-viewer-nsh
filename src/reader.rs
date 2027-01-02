@@ -1012,12 +1012,8 @@ fn controls(r: Reader) -> View {
             move || {
                 ui::tool(
                     Tool {
-                        label: Rc::new(move || ui::favorite_label(favorite()).into()),
-                        glyph: Rc::new(move || {
-                            if favorite() { Glyph::Starred } else { Glyph::Star }
-                        }),
                         selected: Some(Rc::new(favorite)),
-                        ..Tool::new("", Glyph::Star).keys(move || state.key_names(Action::BookFavorite))
+                        ..Tool::favorite(favorite).keys(move || state.key_names(Action::BookFavorite))
                     },
                     move || r.flip_favorite(),
                 )

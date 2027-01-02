@@ -1,6 +1,7 @@
 //! A manga viewer: tabs of shelves with the registered folders' books, and
 //! of open ones.
 mod arrows;
+mod ask;
 mod carry;
 pub mod data;
 mod details;
@@ -130,31 +131,24 @@ pub fn App() -> impl IntoElement {
 /// nothing is on its way. False too if a book could not be moved: the window
 /// stays to tell of it.
 async fn stops(s: State) -> bool {
-    let answer = nsh_base::alert_dialog()
-        .title("移動を中止して閉じますか？")
-        .description("移動が終わっていない本は、元の場所に残ります。移動が終わった本はそのままです。")
-        .cancel("go", "移動を続ける")
-        .destructive("stop", "中止して閉じる")
-        .close_on_escape(true)
-        .show()
-        .await;
-    if !answer.is_ok_and(|a| a.action.as_deref() == Some("stop")) {
-        return false;
-    }
-    s.stop_to_close().await
+    let go = ask::confirm(
+        "移動を中止して閉じますか？",
+        "移動が終わっていない本は、元の場所に残ります。移動が終わった本はそのままです。",
+        "移動を続ける",
+        "中止して閉じる",
+    );
+    go.await && s.stop_to_close().await
 }
 
 /// Asks whether to close though something could not be saved.
 async fn loses() -> bool {
-    let answer = nsh_base::alert_dialog()
-        .title("保存せずに閉じますか？")
-        .description("変更や履歴の一部を保存できていません。このまま閉じると失われます。空き容量や、ほかのアプリがファイルを使っていないかを確かめてください。")
-        .cancel("stay", "開いたままにする")
-        .destructive("lose", "保存せずに閉じる")
-        .close_on_escape(true)
-        .show()
-        .await;
-    answer.is_ok_and(|a| a.action.as_deref() == Some("lose"))
+    ask::confirm(
+        "保存せずに閉じますか？",
+        "変更や履歴の一部を保存できていません。このまま閉じると失われます。空き容量や、ほかのアプリがファイルを使っていないかを確かめてください。",
+        "開いたままにする",
+        "保存せずに閉じる",
+    )
+    .await
 }
 
 /// Into full screen, or back to how the window was: maximized if it was.
@@ -251,13 +245,11 @@ fn content(s: State) -> impl IntoElement {
     bind_keys(s, window);
     if s.unread {
         spawn(async {
-            let _ = nsh_base::alert_dialog()
-                .title("設定の一部を読み込めませんでした")
-                .description("ほかのアプリが設定ファイルを使っている可能性があります。保存されている内容を守るため、読み込めなかった設定は、アプリを閉じるまで変更しても保存されません。しばらくしてからアプリを開き直してください。")
-                .cancel("ok", "閉じる")
-                .close_on_escape(true)
-                .show()
-                .await;
+            ask::tell(
+                "設定の一部を読み込めませんでした",
+                "ほかのアプリが設定ファイルを使っている可能性があります。保存されている内容を守るため、読み込めなかった設定は、アプリを閉じるまで変更しても保存されません。しばらくしてからアプリを開き直してください。",
+            )
+            .await;
         });
     }
     let broken = s.broken();
@@ -270,13 +262,7 @@ fn content(s: State) -> impl IntoElement {
             files.join("\n")
         );
         spawn(async move {
-            let _ = nsh_base::alert_dialog()
-                .title("保存されていた設定の一部が壊れていました")
-                .description(about)
-                .cancel("ok", "閉じる")
-                .close_on_escape(true)
-                .show()
-                .await;
+            ask::tell("保存されていた設定の一部が壊れていました", about).await;
         });
     }
     let dragged = signal(false);

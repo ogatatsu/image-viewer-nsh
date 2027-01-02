@@ -2,6 +2,7 @@
 use super::notice::{Back, NAMED, Notice, listed};
 use super::tabs::{Closed, Tab};
 use super::{State, now, same};
+use crate::ask;
 use crate::data::history::{Act, Entry};
 use crate::data::library::{self, Item};
 use crate::data::{moving, thumbs};
@@ -340,13 +341,7 @@ impl State {
                     format!("{}\n{}", why(kind), listed(names.into_iter(), NAMED))
                 })
             }
-            let _ = nsh_base::alert_dialog()
-                .title(title)
-                .description(about.join("\n\n"))
-                .cancel("ok", "閉じる")
-                .close_on_escape(true)
-                .show()
-                .await;
+            ask::tell(title, about.join("\n\n")).await;
         }
         let text = match (&back[..], undo) {
             ([], _) if stopped > 0 => "移動を中止しました".to_owned(),

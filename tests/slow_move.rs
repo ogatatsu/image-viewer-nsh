@@ -1,15 +1,14 @@
 //! Moves to another drive, which take a while. By itself in a file: every
 //! move of the process is made a slow copy.
-use nsh_app_image_viewer_nsh::App;
+mod common;
+
+use common::*;
 use nsh_app_image_viewer_nsh::data::moving::AS_COPY;
-use nsh_app_image_viewer_nsh::data::picture::{Pixels, to_jpeg};
-use nsh_engine::{EngineConfig, Environment, Os, Points, Root, Size};
-use nsh_testing::{DialogAnswer, Headless};
+use nsh_testing::Headless;
 use std::os::windows::fs::OpenOptionsExt;
 use std::path::Path;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-type Test = Result<(), String>;
 const SOON: Duration = Duration::from_secs(5);
 
 /// Three books that are folders of pictures, on their way from 甲 to 乙.
@@ -20,7 +19,7 @@ fn moving() -> Result<(tempfile::TempDir, Headless), String> {
     Ok((dir, app))
 }
 fn write_books(dir: &Path, books: &[&str]) {
-    let page = to_jpeg(&Pixels { width: 70, height: 100, data: vec![180; 28_000] }, 80).unwrap();
+    let page = jpeg(70, 100);
     for book in books {
         let book = dir.join("甲").join(book);
         std::fs::create_dir_all(&book).unwrap();
@@ -31,13 +30,7 @@ fn write_books(dir: &Path, books: &[&str]) {
 /// The app, with the second of the three books in 甲 on its way to 乙.
 fn on_their_way(dir: &Path) -> Result<Headless, String> {
     AS_COPY.get_or_init(|| Duration::from_millis(150));
-    let environment = Environment { os: Os::Windows, ..Environment::default() };
-    let mut app = Headless::start(EngineConfig {
-        environment,
-        viewport: Size { width: Points(1200.), height: Points(800.) },
-        ..EngineConfig::new(Root::of::<App>())
-    })
-    .unwrap();
+    let mut app = start();
     app.on_open_dialog(["乙", "甲"].map(|f| dir.join(f)).into())?;
     app.press("フォルダを登録… >> nth=0")?;
     app.wait_for("label:本 1")?;
@@ -57,14 +50,6 @@ fn listed(dir: &Path) -> Vec<String> {
         .collect();
     names.sort();
     names
-}
-fn asked(app: &mut Headless) -> Test {
-    let end = Instant::now() + SOON;
-    while app.pending_dialog().is_none() && Instant::now() < end {
-        app.wait(Duration::from_millis(20))?;
-    }
-    assert!(app.pending_dialog().is_some());
-    Ok(())
 }
 
 #[test]
@@ -89,18 +74,14 @@ fn closing_the_window_asks_before_it_cuts_a_move_short() -> Test {
     let (dir, mut app) = moving()?;
     app.answer_dialogs_myself();
     app.press_window_close("main")?;
-    asked(&mut app)?;
-    app.answer_dialog(DialogAnswer::Press("移動を続ける".into()))?;
+    asked(&mut app, SOON)?;
+    press(&mut app, "移動を続ける")?;
     app.wait(Duration::from_millis(100))?;
     assert_eq!(app.window_ids()?.len(), 1);
     app.press_window_close("main")?;
-    asked(&mut app)?;
-    app.answer_dialog(DialogAnswer::Press("中止して閉じる".into()))?;
-    let end = Instant::now() + SOON;
-    while !app.window_ids()?.is_empty() && Instant::now() < end {
-        app.wait(Duration::from_millis(50))?;
-    }
-    assert_eq!(app.window_ids()?.len(), 0);
+    asked(&mut app, SOON)?;
+    press(&mut app, "中止して閉じる")?;
+    assert!(closes(&mut app, SOON)?);
     // Each book is whole, in one place.
     let (there, here) = (listed(&dir.path().join("乙")), listed(&dir.path().join("甲")));
     assert_eq!(there.len() + here.len(), 3, "{there:?} {here:?}");
@@ -119,20 +100,16 @@ fn closing_waits_to_tell_of_a_book_that_could_not_be_moved() -> Test {
     let mut app = on_their_way(dir.path())?;
     app.answer_dialogs_myself();
     app.press_window_close("main")?;
-    asked(&mut app)?;
-    app.answer_dialog(DialogAnswer::Press("中止して閉じる".into()))?;
-    asked(&mut app)?;
-    let title = app.pending_dialog().unwrap().title.clone();
+    asked(&mut app, SOON)?;
+    press(&mut app, "中止して閉じる")?;
+    asked(&mut app, SOON)?;
+    let title = question(&app);
     assert!(title.is_some_and(|t| t.contains("移動できません")));
     assert_eq!(app.window_ids()?, ["main"]);
     assert!(first.exists() && dir.path().join("甲/本 3").exists());
     // Told, the window closes.
-    app.answer_dialog(DialogAnswer::Press("閉じる".into()))?;
+    press(&mut app, "閉じる")?;
     app.press_window_close("main")?;
-    let end = Instant::now() + SOON;
-    while !app.window_ids()?.is_empty() && Instant::now() < end {
-        app.wait(Duration::from_millis(20))?;
-    }
-    assert!(app.window_ids()?.is_empty());
+    assert!(closes(&mut app, SOON)?);
     Ok(())
 }

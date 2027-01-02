@@ -90,12 +90,8 @@ pub fn details(h: Shelf) -> View {
                             }))
                             .child(ui::tool(
                                 Tool {
-                                    label: Rc::new(move || ui::favorite_label(favorite()).into()),
-                                    glyph: Rc::new(move || {
-                                        if favorite() { Glyph::Starred } else { Glyph::Star }
-                                    }),
                                     selected: Some(Rc::new(favorite)),
-                                    ..Tool::new("", Glyph::Star)
+                                    ..Tool::favorite(favorite)
                                         .keys(move || s.key_names(Action::ShelfFavorite))
                                 },
                                 move || {

@@ -193,6 +193,26 @@ impl State {
             self.active.set(Some(id))
         }
     }
+    /// Opens those of the `open` tabs, each with its place among all of them,
+    /// whose books `wanted` takes. Not one that was opened again meanwhile.
+    /// `shown` is the one to show.
+    pub(super) fn reopen(
+        self,
+        open: &[(usize, Tab)],
+        wanted: impl Fn(&Path) -> bool,
+        shown: Option<u64>,
+    ) {
+        let again = self.tabs.get_untracked();
+        // The places count those that stay away too.
+        let mut less = 0;
+        for (place, tab) in open {
+            if !wanted(&tab.path) || again.iter().any(|t| same(&t.path, &tab.path)) {
+                less += 1;
+                continue;
+            }
+            self.put_back(tab.clone(), place - less, shown == Some(tab.id))
+        }
+    }
     /// The tab, to open again at the page it shows. One not read yet keeps
     /// where it was to start.
     pub(super) fn at_page(self, tab: Tab) -> Tab {

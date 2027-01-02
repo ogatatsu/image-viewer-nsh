@@ -300,8 +300,53 @@ pub fn spinning(on: impl Fn() -> bool + 'static) -> impl IntoElement {
     })
 }
 
+/// Runs `then` once the focus has settled: a press, a dialog that opens and a
+/// field that is left all move it after their handlers are done.
+pub fn after_focus(then: impl FnOnce() + 'static) {
+    drop(set_timeout(std::time::Duration::from_millis(30), then))
+}
+
 // Buttons.
 
+/// What all buttons of a control's height have in common.
+fn pressable() -> ButtonElement {
+    button()
+        .items_center()
+        .justify_center()
+        .rounded(px(RADIUS))
+        .transition_all()
+        .duration(motion(FAST))
+        .ease_out()
+        .active(|s| s.scale(PRESS))
+        .disabled_style(|s| s.opacity(0.5))
+        .focus_visible(ring)
+}
+/// One with room for an icon and a label.
+fn labelled() -> ButtonElement {
+    pressable().h(px(CONTROL)).px_3().gap_2().flex_row()
+}
+/// The cross in the corner of something, `size` wide, that takes it away.
+fn cross(
+    label: impl Into<SharedString>,
+    size: f32,
+    glyph: f32,
+    press: impl Fn() + 'static,
+) -> ButtonElement {
+    button()
+        .accessibility_label(label.into())
+        .size(px(size))
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .rounded(px(RADIUS_INSET))
+        .transition_colors()
+        .duration(motion(FAST))
+        .hover(|s| s.bg(|| theme().foreground.opacity(0.12)))
+        .active(|s| s.scale(PRESS))
+        .focus_visible(ring)
+        .on_press(press)
+        .child(icon_of(Glyph::Close, glyph, || theme().muted_foreground))
+}
 pub fn text_button(
     label: &'static str,
     glyph: Option<Glyph>,
@@ -309,26 +354,13 @@ pub fn text_button(
     press: impl Fn() + 'static,
 ) -> ButtonElement {
     let ink = move || if primary { theme().primary_foreground } else { theme().foreground };
-    button()
-        .h(px(CONTROL))
-        .px_3()
-        .gap_2()
-        .flex_row()
-        .items_center()
-        .justify_center()
-        .rounded(px(RADIUS))
-        .transition_all()
-        .duration(motion(FAST))
-        .ease_out()
+    labelled()
         .bg(move || if primary { theme().primary } else { theme().muted })
         .hover(move |s| {
             s.bg(move || {
                 if primary { theme().primary.opacity(0.88) } else { theme().foreground.opacity(0.1) }
             })
         })
-        .active(|s| s.scale(PRESS))
-        .disabled_style(|s| s.opacity(0.5))
-        .focus_visible(ring)
         .on_press(press)
         .children(glyph.map(|g| icon_of(g, ICON, ink)))
         .child(body(label).text_color(ink))
@@ -339,22 +371,11 @@ pub fn plain_button(
     enabled: impl Fn() -> bool + 'static,
     press: impl Fn() + 'static,
 ) -> impl IntoElement {
-    button()
+    labelled()
         .disabled(move || !enabled())
-        .h(px(CONTROL))
-        .px_3()
         .flex_none()
-        .items_center()
-        .justify_center()
-        .rounded(px(RADIUS))
-        .transition_all()
-        .duration(motion(FAST))
-        .ease_out()
         .bg(clear)
         .hover(|s| s.bg(|| theme().foreground.opacity(0.08)))
-        .active(|s| s.scale(PRESS))
-        .disabled_style(|s| s.opacity(0.5))
-        .focus_visible(ring)
         .on_press(press)
         .child(body(label))
 }
@@ -365,24 +386,11 @@ pub fn danger_button(
     press: impl Fn() + 'static,
 ) -> impl IntoElement {
     let ink = || theme().destructive;
-    button()
+    labelled()
         .disabled(move || !enabled())
-        .h(px(CONTROL))
-        .px_3()
-        .gap_2()
-        .flex_row()
         .flex_none()
-        .items_center()
-        .justify_center()
-        .rounded(px(RADIUS))
-        .transition_all()
-        .duration(motion(FAST))
-        .ease_out()
         .bg(|| theme().destructive.opacity(0.1))
         .hover(|s| s.bg(|| theme().destructive.opacity(0.18)))
-        .active(|s| s.scale(PRESS))
-        .disabled_style(|s| s.opacity(0.5))
-        .focus_visible(ring)
         .on_press(press)
         .child(icon_of(Glyph::Trash, ICON, ink))
         .child(body(label).text_color(ink))
@@ -411,6 +419,15 @@ impl Tool {
             busy: None,
         }
     }
+    /// The star of something that is a favorite while `on`.
+    pub fn favorite(on: impl Fn() -> bool + Clone + 'static) -> Self {
+        let named = on.clone();
+        Self {
+            label: Rc::new(move || favorite_label(named()).into()),
+            glyph: Rc::new(move || if on() { Glyph::Starred } else { Glyph::Star }),
+            ..Self::new("", Glyph::Star)
+        }
+    }
     pub fn keys(self, keys: impl Fn() -> SharedString + 'static) -> Self {
         Self { keys: Rc::new(keys), ..self }
     }
@@ -420,26 +437,17 @@ pub fn tool(t: Tool, press: impl Fn() + 'static) -> ButtonElement {
     let named = label.clone();
     let on = Rc::new(move || selected.as_ref().is_some_and(|s| s()));
     let (on1, on2) = (on.clone(), on.clone());
-    button()
+    pressable()
         .selected(move || on())
         .accessibility_label(move || named())
         .tooltip(tip(move || with_keys(label(), keys())))
         .size(px(CONTROL))
         .flex_none()
-        .items_center()
-        .justify_center()
-        .rounded(px(RADIUS))
-        .transition_all()
-        .duration(motion(FAST))
-        .ease_out()
         .bg(move || if on1() { selected_bg() } else { clear() })
         .hover(move |s| {
             let on = on2.clone();
             s.bg(move || if on() { selected_bg() } else { theme().foreground.opacity(0.08) })
         })
-        .active(|s| s.scale(PRESS))
-        .disabled_style(|s| s.opacity(0.5))
-        .focus_visible(ring)
         .on_press(press)
         .child(dynamic(move || {
             if busy.as_ref().is_some_and(|b| b()) {
@@ -699,7 +707,7 @@ pub fn search(
                     if key == "Escape" {
                         value.set(String::new());
                         // Once the field has let go of the focus.
-                        drop(set_timeout(std::time::Duration::from_millis(30), down))
+                        after_focus(down)
                     }
                 })
                 .placeholder(label)
@@ -728,26 +736,15 @@ pub fn search(
                 .child(quiet_icon(Glyph::Search)),
         )
         .child(when(move || value.with(|v| !v.is_empty()), move || {
-            button()
-                .accessibility_label("入力を消す")
+            let clear = move || {
+                value.set(String::new());
+                field.focus()
+            };
+            cross("入力を消す", 20., 14., clear)
                 .tooltip(tip(|| "入力を消す（Esc）".into()))
                 .absolute()
                 .right(px(4.))
                 .top(px((CONTROL - 20.) / 2.))
-                .size(px(20.))
-                .items_center()
-                .justify_center()
-                .rounded(px(RADIUS_INSET))
-                .transition_colors()
-                .duration(motion(FAST))
-                .hover(|s| s.bg(|| theme().foreground.opacity(0.12)))
-                .active(|s| s.scale(PRESS))
-                .focus_visible(ring)
-                .on_press(move || {
-                    value.set(String::new());
-                    field.focus()
-                })
-                .child(icon_of(Glyph::Close, 14., || theme().muted_foreground))
         }))
 }
 
@@ -767,10 +764,10 @@ pub fn name_field(
     // On Windows a field that has the focus as it comes does not choose its
     // text by itself.
     let all = value.with_untracked(|v| v.encode_utf16().count()) as u32;
-    drop(set_timeout(std::time::Duration::from_millis(30), move || {
+    after_focus(move || {
         field.focus();
         field.set_selection(0, all)
-    }));
+    });
     let edge = move |other: AdaptiveColor| if wrong() { theme().destructive } else { other };
     let edge = Rc::new(edge);
     let focused = edge.clone();
@@ -943,30 +940,14 @@ pub fn key_chip(label: String, remove: impl Fn() + 'static) -> View {
         .border_color(|| theme().border)
         .bg(|| theme().muted)
         .child(caption(label).text_color(|| theme().foreground))
-        .child(
-            button()
-                .accessibility_label(spoken)
-                .tooltip(tip(move || tipped.clone()))
-                .size(px(18.))
-                .flex_none()
-                .items_center()
-                .justify_center()
-                .rounded(px(RADIUS_INSET))
-                .transition_colors()
-                .duration(motion(FAST))
-                .hover(|s| s.bg(|| theme().foreground.opacity(0.12)))
-                .active(|s| s.scale(PRESS))
-                .focus_visible(ring)
-                .on_press(remove)
-                .child(icon_of(Glyph::Close, 12., || theme().muted_foreground)),
-        )
+        .child(cross(spoken, 18., 12., remove).tooltip(tip(move || tipped.clone())))
 }
 /// Takes the focus and every key pressed, the window's own too. `left` as
 /// the focus goes elsewhere.
 pub fn key_recorder(key: impl Fn(&KeyEvent) + 'static, left: impl Fn() + 'static) -> View {
     let handle = element_ref();
     // Once the press that brought it is over: it moves the focus too.
-    drop(set_timeout(std::time::Duration::from_millis(30), move || handle.focus()));
+    after_focus(move || handle.focus());
     view()
         .element_ref(&handle)
         .role(AccessibilityRole::Button)
@@ -1571,22 +1552,7 @@ pub fn strip_tab(
         .justify_center();
     match close {
         None => t.child(pill),
-        Some(close) => t.child(pill.child(
-            button()
-                .accessibility_label("タブを閉じる")
-                .size(px(20.))
-                .flex_none()
-                .items_center()
-                .justify_center()
-                .rounded(px(RADIUS_INSET))
-                .transition_colors()
-                .duration(motion(FAST))
-                .hover(|s| s.bg(|| theme().foreground.opacity(0.12)))
-                .active(|s| s.scale(PRESS))
-                .focus_visible(ring)
-                .on_press(move || close())
-                .child(icon_of(Glyph::Close, 14., || theme().muted_foreground)),
-        )),
+        Some(close) => t.child(pill.child(cross("タブを閉じる", 20., 14., move || close()))),
     }
 }
 /// Over the window while files are dragged onto it.

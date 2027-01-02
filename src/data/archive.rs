@@ -260,6 +260,28 @@ enum Source {
     Spool(SpoolHandle),
 }
 
+/// What an archive is by its content, whatever it is named: many a `.cbr` is
+/// a ZIP.
+enum Format {
+    Rar,
+    Seven,
+    /// Or nothing known, which fails as it is read.
+    Zip,
+}
+impl Format {
+    fn of(path: &Path) -> Result<Self, String> {
+        let mut magic = [0; 6];
+        let n = File::open(path)
+            .and_then(|mut f| f.read(&mut magic))
+            .map_err(|e| e.to_string())?;
+        Ok(match &magic[..n] {
+            m if m.starts_with(b"Rar!") => Self::Rar,
+            m if m.starts_with(b"7z\xBC\xAF\x27\x1C") => Self::Seven,
+            _ => Self::Zip,
+        })
+    }
+}
+
 pub struct Book {
     pub names: Vec<String>,
     source: Source,
@@ -273,15 +295,10 @@ impl Book {
         if path.is_dir() {
             return Self::folder(path);
         }
-        // By content first: many a `.cbr` is a ZIP.
-        let mut magic = [0; 6];
-        let n = File::open(path)
-            .and_then(|mut f| f.read(&mut magic))
-            .map_err(|e| e.to_string())?;
-        match &magic[..n] {
-            m if m.starts_with(b"Rar!") => Self::rar(path, spools),
-            m if m.starts_with(b"7z\xBC\xAF\x27\x1C") => Self::seven(path, spools),
-            _ => {
+        match Format::of(path)? {
+            Format::Rar => Self::rar(path, spools),
+            Format::Seven => Self::seven(path, spools),
+            Format::Zip => {
                 let book = Self::zip(path)?;
                 if book.is_locked() { Err(LOCKED.into()) } else { Ok(book) }
             }
@@ -458,13 +475,7 @@ impl Book {
         match &self.source {
             Source::Folder(paths) => read_file(&paths[page]).map_err(|e| e.to_string()),
             Source::Zip(index, ..) => self.zip_entry(index[page], None),
-            Source::Rar(path, entries) => {
-                let mut found = None;
-                rar_each(path, |name| {
-                    if name == entries[page] { Step::Last(page) } else { Step::Skip }
-                }, |_, bytes| found = Some(bytes))?;
-                found.ok_or_else(|| "missing in the archive".into())
-            }
+            Source::Rar(path, entries) => rar_page(path, &entries[page]),
             Source::Spool(spool) => spool.0.read(page),
         }
     }
@@ -473,31 +484,11 @@ impl Book {
 /// The first page of the book at `path`, without unpacking more of it than
 /// the page needs.
 pub fn cover(path: &Path) -> Result<Vec<u8>, String> {
-    let mut magic = [0; 6];
-    if path.is_file() {
-        let n = File::open(path)
-            .and_then(|mut f| f.read(&mut magic))
-            .map_err(|e| e.to_string())?;
-        if magic[..n].starts_with(b"Rar!") {
-            let (_, entries, _) = rar_pages(path)?;
-            let first = entries.first().ok_or("no pictures")?;
-            let mut found = None;
-            rar_each(path, |name| {
-                if name == first { Step::Last(0) } else { Step::Skip }
-            }, |_, bytes| found = Some(bytes))?;
-            return found.ok_or_else(|| "missing in the archive".into());
-        }
-        if magic[..n].starts_with(b"7z\xBC\xAF\x27\x1C") {
-            let (_, entries, _) = seven_pages(path)?;
-            let first = entries.first().ok_or("no pictures")?;
-            let file = SharedFile::open(path).map_err(|e| e.to_string())?;
-            let mut reader = sevenz_rust2::ArchiveReader::new(file, sevenz_rust2::Password::empty())
-                .map_err(|e| e.to_string())?;
-            // Read whole, up to the size it is said to have.
-            if reader.archive().files.iter().any(|f| f.name == *first && f.size > MAX_PAGE) {
-                return Err(TOO_LARGE.into());
-            }
-            return reader.read_file(first).map_err(|e| e.to_string());
+    if !path.is_dir() {
+        match Format::of(path)? {
+            Format::Rar => return rar_cover(path),
+            Format::Seven => return seven_cover(path),
+            Format::Zip => {}
         }
     }
     let book = Book::open(path, Path::new(""))?;
@@ -505,6 +496,23 @@ pub fn cover(path: &Path) -> Result<Vec<u8>, String> {
         return Err("no pictures".into());
     }
     book.read(0)
+}
+fn rar_cover(path: &Path) -> Result<Vec<u8>, String> {
+    let (_, entries, _) = rar_pages(path)?;
+    let first = entries.first().ok_or("no pictures")?;
+    rar_page(path, first)
+}
+fn seven_cover(path: &Path) -> Result<Vec<u8>, String> {
+    let (_, entries, _) = seven_pages(path)?;
+    let first = entries.first().ok_or("no pictures")?;
+    let file = SharedFile::open(path).map_err(|e| e.to_string())?;
+    let mut reader = sevenz_rust2::ArchiveReader::new(file, sevenz_rust2::Password::empty())
+        .map_err(|e| e.to_string())?;
+    // Read whole, up to the size it is said to have.
+    if reader.archive().files.iter().any(|f| f.name == *first && f.size > MAX_PAGE) {
+        return Err(TOO_LARGE.into());
+    }
+    reader.read_file(first).map_err(|e| e.to_string())
 }
 
 /// What a book's file says of it, without unpacking anything.
@@ -539,12 +547,10 @@ pub fn facts(path: &Path) -> Result<Facts, String> {
         let Source::Folder(files) = &book.source else { return Err("not a folder".into()) };
         return Ok(Facts { kind: "画像フォルダ", pages: book.len(), bytes: sum(files) });
     }
-    let mut magic = [0; 6];
-    let n = File::open(path).and_then(|mut f| f.read(&mut magic)).map_err(|e| e.to_string())?;
-    let (kind, pages) = match &magic[..n] {
-        m if m.starts_with(b"Rar!") => ("RARアーカイブ", rar_pages(path)?.0.len()),
-        m if m.starts_with(b"7z\xBC\xAF\x27\x1C") => ("7zアーカイブ", seven_pages(path)?.0.len()),
-        _ => ("ZIPアーカイブ", Book::zip(path)?.len()),
+    let (kind, pages) = match Format::of(path)? {
+        Format::Rar => ("RARアーカイブ", rar_pages(path)?.0.len()),
+        Format::Seven => ("7zアーカイブ", seven_pages(path)?.0.len()),
+        Format::Zip => ("ZIPアーカイブ", Book::zip(path)?.len()),
     };
     Ok(Facts { kind, pages, bytes: volumes_bytes(path) })
 }
@@ -588,6 +594,14 @@ enum Step {
     /// Reads this one and ends the walk.
     Last(usize),
     Stop,
+}
+/// Walks a RAR to the file named `entry`, and reads it.
+fn rar_page(path: &Path, entry: &Path) -> Result<Vec<u8>, String> {
+    let mut found = None;
+    rar_each(path, |name| {
+        if name == entry { Step::Last(0) } else { Step::Skip }
+    }, |_, bytes| found = Some(bytes))?;
+    found.ok_or_else(|| "missing in the archive".into())
 }
 /// Walks a RAR's files in archive order.
 fn rar_each(

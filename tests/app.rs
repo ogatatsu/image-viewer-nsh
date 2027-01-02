@@ -1,44 +1,18 @@
 //! The whole app without a screen: shelf, reader and tabs.
-use nsh_app_image_viewer_nsh::App;
-use nsh_app_image_viewer_nsh::data::picture::{Pixels, to_jpeg};
-use nsh_engine::{EngineConfig, Environment, Os, Point, Points, Root, Size};
-use nsh_testing::{DialogAnswer, Headless, MemoryStorage};
-use std::io::Write;
+mod common;
+
+use common::{Test, answer_within, closes, config, jpeg, start, start_on, zip};
+use nsh_engine::{EngineConfig, Os, Point, Points, Size};
+use nsh_testing::{Headless, MemoryStorage};
 use std::path::Path;
 use std::time::Duration;
 
-type Test = Result<(), String>;
-
-fn jpeg(width: u32, height: u32) -> Vec<u8> {
-    to_jpeg(&Pixels { width, height, data: vec![180; (width * height * 4) as usize] }, 80).unwrap()
-}
-fn zip(path: &Path, pages: &[(u32, u32)]) {
-    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-    let mut zip = zip::ZipWriter::new(std::fs::File::create(path).unwrap());
-    for (i, (w, h)) in pages.iter().enumerate() {
-        zip.start_file(format!("{}.jpg", i + 1), zip::write::SimpleFileOptions::default()).unwrap();
-        zip.write_all(&jpeg(*w, *h)).unwrap();
-    }
-    zip.finish().unwrap();
-}
 fn library() -> tempfile::TempDir {
     let dir = tempfile::tempdir().unwrap();
     zip(&dir.path().join("本 10.zip"), &[(70, 100); 4]);
     zip(&dir.path().join("sub/本 2.cbz"), &[(70, 100); 9]);
     std::fs::write(dir.path().join("壊れた本.zip"), "junk").unwrap();
     dir
-}
-fn start() -> Headless {
-    start_on(Os::Windows)
-}
-fn start_on(os: Os) -> Headless {
-    let environment = Environment { os, ..Environment::default() };
-    Headless::start(EngineConfig {
-        environment,
-        viewport: Size { width: Points(1200.), height: Points(800.) },
-        ..EngineConfig::new(Root::of::<App>())
-    })
-    .unwrap()
 }
 /// The app with the library registered.
 fn shelf(library: &tempfile::TempDir) -> Result<Headless, String> {
@@ -892,11 +866,7 @@ fn bin() -> &'static Path {
         .get_or_init(|| tempfile::tempdir().unwrap().keep())
 }
 fn asked(app: &mut Headless) -> Test {
-    let end = std::time::Instant::now() + Duration::from_secs(5);
-    while app.pending_dialog().is_none() && std::time::Instant::now() < end {
-        app.wait(Duration::from_millis(20))?;
-    }
-    Ok(())
+    common::asked(app, Duration::from_secs(5))
 }
 /// Whether the question has `text`, once it shows.
 fn says(app: &mut Headless, text: &str) -> Test {
@@ -905,13 +875,9 @@ fn says(app: &mut Headless, text: &str) -> Test {
     assert!(about.contains(text), "{about}");
     Ok(())
 }
-/// Answers the question once it shows: it comes a moment after the step that
-/// asks, as the files are looked at first.
+/// Answers the question of that title once it shows.
 fn answer(app: &mut Headless, title: &str, button: &str) -> Test {
-    asked(app)?;
-    let asked = app.pending_dialog().and_then(|d| d.title.clone());
-    assert_eq!(asked.as_deref(), Some(title));
-    app.answer_dialog(DialogAnswer::Press(button.into()))
+    answer_within(app, Duration::from_secs(5), title, button)
 }
 #[test]
 fn chosen_books_are_deleted_once_confirmed() -> Test {
@@ -1881,16 +1847,13 @@ fn one_arrow_gives_the_focus_to_a_book_far_out_of_view() -> Test {
 fn full_screen_ends_with_the_window_as_it_was() -> Test {
     let library = library();
     for was in ["normal", "maximized"] {
-        let environment = Environment { os: Os::Linux, ..Environment::default() };
         // How the last run left the window.
         let place = format!(
             r#"{{"mode":"{was}","bounds":{{"origin":{{"x":50,"y":50}},"size":{{"width":1200,"height":800}}}}}}"#
         );
         let app = Headless::start(EngineConfig {
-            environment,
-            viewport: Size { width: Points(1200.), height: Points(800.) },
             storage: Some(MemoryStorage::new([("nsh.window:main".to_owned(), place)])),
-            ..EngineConfig::new(Root::of::<App>())
+            ..config(Os::Linux, (1200., 800.))
         })
         .unwrap();
         let mut app = shelf_in(app, library.path(), "label:本 10")?;
@@ -2318,11 +2281,7 @@ fn closing_on_a_deletion() -> Result<(tempfile::TempDir, std::fs::File, Headless
 fn closing_the_window_waits_for_a_deletion() -> Test {
     let (library, held, mut app) = closing_on_a_deletion()?;
     drop(held);
-    let end = std::time::Instant::now() + SOON;
-    while !app.window_ids()?.is_empty() && std::time::Instant::now() < end {
-        app.wait(Duration::from_millis(20))?;
-    }
-    assert_eq!(app.window_ids()?.len(), 0);
+    assert!(closes(&mut app, SOON)?);
     assert!(!library.path().join("使用中.zip").exists());
     Ok(())
 }

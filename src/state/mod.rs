@@ -14,6 +14,7 @@ use delete::Deletion;
 use moves::Move;
 use save::{Troubles, dirs};
 use tabs::Closed;
+use crate::ask;
 use crate::data::archive;
 use crate::data::history::Log;
 use crate::data::library::{self, Item};
@@ -348,13 +349,7 @@ impl State {
                 };
                 let Err(e) = went else { continue };
                 log::warn!("{}: {e}", path.display());
-                let _ = nsh_base::alert_dialog()
-                    .title(format!("「{}」{title}", library::name(&path)))
-                    .description(about)
-                    .cancel("ok", "閉じる")
-                    .close_on_escape(true)
-                    .show()
-                    .await;
+                ask::tell(format!("「{}」{title}", library::name(&path)), about).await;
             }
         });
         // Thumbnails of everything, behind those in view.
