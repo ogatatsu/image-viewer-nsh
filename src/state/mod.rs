@@ -20,7 +20,6 @@ use crate::data::history::Log;
 use crate::data::library::{self, Item};
 use crate::data::loader::Loader;
 use crate::data::moving::Job;
-use crate::data::naming;
 use crate::data::store::{self, Favorites, Paths, Reading, Settings, Turns};
 use crate::data::thumbs::Thumbs;
 use crate::keys::Changes;
@@ -32,9 +31,9 @@ use nsh_core::prelude::*;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::AtomicU64;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Which books a shelf shows.
 #[derive(Debug, Clone, PartialEq)]
@@ -178,12 +177,12 @@ impl State {
         std::thread::spawn(move || archive::clear_spools(&spools));
         let (covers_in, covers_out) = async_channel::unbounded();
         let (save, saves) = async_channel::unbounded();
-        let (scans, scanned) = async_channel::unbounded::<Scan>();
-        let (outside, to_open) = async_channel::unbounded::<Outside>();
-        let (moves, to_move) = async_channel::unbounded::<Move>();
-        let (names, to_name) = async_channel::unbounded::<Item>();
-        let (restores, to_restore) = async_channel::unbounded::<Rc<Deletion>>();
-        let (deletes, to_delete) = async_channel::unbounded::<(Vec<Item>, Option<u64>)>();
+        let (scans, scanned) = async_channel::unbounded();
+        let (outside, to_open) = async_channel::unbounded();
+        let (moves, to_move) = async_channel::unbounded();
+        let (names, to_name) = async_channel::unbounded();
+        let (restores, to_restore) = async_channel::unbounded();
+        let (deletes, to_delete) = async_channel::unbounded();
         // Earlier versions kept how far a book was read: that is not to stay.
         let old = std::fs::read_to_string(paths.reading()).is_ok_and(|r| r.contains("\"pages\""));
         let mut troubles = Troubles::default();
@@ -259,99 +258,16 @@ impl State {
         if old {
             s.save()
         }
-        spawn(async move {
-            while let Ok(first) = covers_out.recv().await {
-                s.covers.update(|c| {
-                    c.insert(first.0, first.1);
-                    while let Ok((file, made)) = covers_out.try_recv() {
-                        c.insert(file, made);
-                    }
-                });
-                // One redraw for the thumbnails of a moment.
-                timer(Duration::from_millis(16)).await;
-            }
-        });
-        spawn(async move {
-            while saves.recv().await.is_ok() {
-                timer(Duration::from_millis(500)).await;
-                while saves.try_recv().is_ok() {}
-                if let Ok(done) = blocking(s.writing()).await {
-                    s.wrote(done)
-                }
-                s.log(vec![]).await
-            }
-        });
-        spawn(async move {
-            while let Ok(scan) = scanned.recv().await {
-                if s.kept.with(|k| k.scan.load(Ordering::Relaxed)) != scan.number {
-                    continue;
-                }
-                s.keep(scan.number, scan.items.clone());
-                batch(|| {
-                    s.forget_covers(&scan.items);
-                    s.scanning.set(false);
-                    s.missing.set(scan.missing);
-                    s.items.set(Rc::new(scan.items));
-                });
-                // What could not be read may be by now, though the books are
-                // the same ones.
-                if s.covers.with_untracked(|c| c.values().any(|made| !made)) {
-                    s.fill_covers()
-                }
-            }
-        });
-        // Here rather than where it was asked for: the button that asks goes
-        // away before the work is done, and its tasks with it.
-        spawn(async move {
-            while let Ok((books, from)) = to_delete.recv().await {
-                s.ask_and_delete(books, from).await;
-                s.busy.set(false)
-            }
-        });
-        spawn(async move {
-            while let Ok(gone) = to_restore.recv().await {
-                s.restore(&gone).await;
-                s.busy.set(false)
-            }
-        });
-        spawn(async move {
-            while let Ok(work) = to_move.recv().await {
-                s.carry(work).await;
-                s.busy.set(false)
-            }
-        });
-        // Here for the same reason: a menu's tasks end as it closes.
-        spawn(async move {
-            while let Ok(book) = to_name.recv().await {
-                let path = book.path.clone();
-                let is_folder = blocking(move || path.is_dir()).await.unwrap_or(false);
-                // Another dialog may have come meanwhile.
-                if s.busy.get_untracked() || untracked(|| s.in_dialog()) {
-                    continue;
-                }
-                let name = book.path.file_name().unwrap_or_default().to_string_lossy().into_owned();
-                let (title, suffix) = naming::split(&name, is_folder);
-                let (title, suffix) = (title.to_owned(), suffix.to_owned());
-                s.naming.set(Some(Naming { book, title, suffix, is_folder }))
-            }
-        });
-        spawn(async move {
-            while let Ok(what) = to_open.recv().await {
-                let (path, went, title, about) = match what {
-                    Outside::Open(path) => {
-                        let went = open_path(path.clone()).await;
-                        (path, went, "を標準のアプリで開けませんでした", "この種類のファイルを開くアプリが決まっていないか、ファイルが移動された可能性があります。")
-                    }
-                    Outside::Reveal(path) => {
-                        let went = show_place(path.clone()).await;
-                        (path, went, "の場所を表示できませんでした", "ドライブが接続されていないか、フォルダが移動された可能性があります。")
-                    }
-                };
-                let Err(e) = went else { continue };
-                log::warn!("{}: {e}", path.display());
-                ask::tell(format!("「{}」{title}", library::name(&path)), about).await;
-            }
-        });
+        // Here rather than where the work is asked for: the button or the menu
+        // that asks goes away before it is done, and its tasks with it.
+        spawn(s.show_covers(covers_out));
+        spawn(s.save_as_asked(saves));
+        spawn(s.show_scans(scanned));
+        spawn(s.delete_as_asked(to_delete));
+        spawn(s.restore_as_asked(to_restore));
+        spawn(s.move_as_asked(to_move));
+        spawn(s.name_as_asked(to_name));
+        spawn(s.open_as_asked(to_open));
         // Thumbnails of everything, behind those in view.
         effect(move || {
             s.items.get();
@@ -366,6 +282,24 @@ impl State {
             }
         });
         s
+    }
+    /// Opens books in other apps and shows them in Explorer, as it is asked for.
+    async fn open_as_asked(self, asked: async_channel::Receiver<Outside>) {
+        while let Ok(what) = asked.recv().await {
+            let (path, went, title, about) = match what {
+                Outside::Open(path) => {
+                    let went = open_path(path.clone()).await;
+                    (path, went, "を標準のアプリで開けませんでした", "この種類のファイルを開くアプリが決まっていないか、ファイルが移動された可能性があります。")
+                }
+                Outside::Reveal(path) => {
+                    let went = show_place(path.clone()).await;
+                    (path, went, "の場所を表示できませんでした", "ドライブが接続されていないか、フォルダが移動された可能性があります。")
+                }
+            };
+            let Err(e) = went else { continue };
+            log::warn!("{}: {e}", path.display());
+            ask::tell(format!("「{}」{title}", library::name(&path)), about).await;
+        }
     }
     pub fn full(self) -> bool {
         self.window_full.get().is_some_and(|f| f.get())

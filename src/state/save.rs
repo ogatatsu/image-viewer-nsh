@@ -5,6 +5,7 @@ use crate::data::store::{self, Paths, Record, Settings, Trouble};
 use crate::keys::{self, Action, Changes};
 use nsh_core::prelude::*;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 pub(super) fn dirs() -> (Paths, Option<tempfile::TempDir>) {
     if let Some(dir) = std::env::var_os("IMAGE_VIEWER_DATA").map(PathBuf::from) {
@@ -37,6 +38,17 @@ impl Troubles {
 }
 
 impl State {
+    /// Saves a moment after it is asked for, once for all that ask meanwhile.
+    pub(super) async fn save_as_asked(self, asked: async_channel::Receiver<()>) {
+        while asked.recv().await.is_ok() {
+            timer(Duration::from_millis(500)).await;
+            while asked.try_recv().is_ok() {}
+            if let Ok(done) = blocking(self.writing()).await {
+                self.wrote(done)
+            }
+            self.log(vec![]).await
+        }
+    }
     /// Saves settings, record and favorites in a moment.
     pub fn save(self) {
         self.kept.with(|k| {

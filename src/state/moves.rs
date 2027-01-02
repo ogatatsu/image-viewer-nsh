@@ -5,14 +5,14 @@ use super::{State, now, same};
 use crate::ask;
 use crate::data::history::{Act, Entry};
 use crate::data::library::{self, Item};
-use crate::data::{moving, thumbs};
+use crate::data::{moving, naming, thumbs};
 use crate::data::trash::{self, Plan};
 use nsh_core::prelude::*;
 use std::collections::HashSet;
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
@@ -61,6 +61,120 @@ pub struct Progress {
     /// It is only another name.
     pub renames: bool,
     pub stopping: bool,
+}
+/// What the steps of a move share.
+struct Errand {
+    job: Arc<moving::Job>,
+    registered: Vec<PathBuf>,
+    no_settings: bool,
+    many: usize,
+    /// How much is to be copied, in bytes; 0 where nothing is.
+    weight: u64,
+    undo: bool,
+    /// It is only another name.
+    renames: bool,
+}
+impl Errand {
+    /// How far it is at a book, from 0 to 100.
+    fn done(&self, at: usize) -> f32 {
+        match self.weight {
+            0 => (at - 1) as f32 / self.many.max(1) as f32 * 100.,
+            all => (self.job.bytes() as f32 / all as f32 * 100.).min(100.),
+        }
+    }
+    fn why(&self, e: moving::Failure) -> &'static str {
+        if self.renames { e.why_named() } else { e.why() }
+    }
+    /// What the history says of a book.
+    fn entry(&self, Trip { book, to, name, .. }: &Trip, failed: Option<moving::Failure>) -> Entry {
+        Entry {
+            at: now(),
+            act: match (self.renames, self.undo) {
+                (false, false) => Act::Move,
+                (false, true) => Act::Undo,
+                (true, false) => Act::Rename,
+                (true, true) => Act::Unname,
+            },
+            from: book.path.clone(),
+            to: Some(to.join(name.as_deref().or(book.path.file_name()).unwrap_or_default())),
+            why: failed.map(|e| self.why(e).into()),
+        }
+    }
+    /// Tells of the books that stayed where they were, and why.
+    async fn tell_failed(&self, failed: &[(&Item, moving::Failure)]) {
+        let title = if self.renames {
+            let what = if self.undo { "元に戻せませんでした" } else { "変更できませんでした" };
+            format!("「{}」の名前を{what}", failed[0].0.name)
+        } else if self.undo {
+            format!("{}冊を元の場所へ戻せませんでした", failed.len())
+        } else {
+            format!("{}冊を移動できませんでした", failed.len())
+        };
+        let mut kinds: Vec<moving::Failure> = vec![];
+        for (_, e) in failed {
+            if !kinds.contains(e) {
+                kinds.push(*e)
+            }
+        }
+        let about = kinds.into_iter().map(|kind| {
+            if self.renames {
+                return self.why(kind).to_owned();
+            }
+            let names = failed.iter().filter(|(_, e)| *e == kind).map(|(b, _)| b.name.as_str());
+            format!("{}\n{}", self.why(kind), listed(names.collect::<Vec<_>>().into_iter(), NAMED))
+        });
+        ask::tell(title, about.collect::<Vec<_>>().join("\n\n")).await
+    }
+}
+/// A book that got where it was to go.
+struct Arrived {
+    book: Item,
+    /// Its cover is there under its new name.
+    cover: bool,
+    /// Its files, for the way back.
+    files: Plan,
+}
+/// Moves a book that can go, with its thumbnail in `dir`. Blocks.
+fn finish(
+    ready: moving::Ready,
+    old: Item,
+    job: &moving::Job,
+    registered: &[PathBuf],
+    dir: &Path,
+    taken: &Mutex<HashSet<PathBuf>>,
+) -> Result<Arrived, moving::Failure> {
+    let places = ready.places();
+    let path = ready.finish(job)?;
+    // Nothing else that is there by now goes back with it.
+    let files = trash::plan(&path, registered).of(&places);
+    let book = Item { name: library::name(&path), path, ..old.clone() };
+    // Its cover is still good, under another name.
+    let (was, is) = (thumbs::file(dir, &old), thumbs::file(dir, &book));
+    // Which is the same but for the capitals.
+    let cover = if was == is {
+        is.exists()
+    } else {
+        taken.lock().unwrap_or_else(|e| e.into_inner()).insert(is.clone());
+        std::fs::copy(was, is).is_ok()
+    };
+    Ok(Arrived { book, cover, files })
+}
+/// What is said once a move is over. `back` is what would take the books that
+/// went back; `stopped` whether it was called off before all had gone.
+fn outcome(back: &[Trip], undo: bool, stopped: bool) -> Option<String> {
+    let text = match (back, undo) {
+        ([], _) => return stopped.then(|| "移動を中止しました".to_owned()),
+        ([Trip { book: one, name: Some(was), .. }], undo) => {
+            let was = library::name(&one.path.with_file_name(was));
+            let what = if undo { "戻しました" } else { "変更しました" };
+            format!("「{was}」の名前を「{}」に{what}", one.name)
+        }
+        ([Trip { book: one, .. }], true) => format!("「{}」を元の場所へ戻しました", one.name),
+        (some, true) => format!("{}冊を元の場所へ戻しました", some.len()),
+        ([Trip { book: one, .. }], false) => format!("「{}」を「{}」へ移動しました", one.name, place_of(one)),
+        (some, false) => format!("{}冊を「{}」へ移動しました", some.len(), place_of(&some[0].book)),
+    };
+    Some(if stopped { format!("中止しました。{text}") } else { text })
 }
 /// The first of the two to be done: the one that counts, or `None`.
 async fn either<T>(
@@ -182,128 +296,73 @@ impl State {
         }
         self.closing.get_untracked()
     }
-    pub(super) async fn carry(self, Move { books, from, undo }: Move) {
-        let job = self.kept.with(|k| k.job.clone());
-        let registered = self.settings.with_untracked(|s| s.folders.clone());
+    pub(super) async fn move_as_asked(self, asked: async_channel::Receiver<Move>) {
+        while let Ok(work) = asked.recv().await {
+            self.carry(work).await;
+            self.busy.set(false)
+        }
+    }
+    /// Opens the dialog for a book's new name, as it is asked for.
+    pub(super) async fn name_as_asked(self, asked: async_channel::Receiver<Item>) {
+        while let Ok(book) = asked.recv().await {
+            let path = book.path.clone();
+            let is_folder = blocking(move || path.is_dir()).await.unwrap_or(false);
+            // Another dialog may have come meanwhile.
+            if self.busy.get_untracked() || untracked(|| self.in_dialog()) {
+                continue;
+            }
+            let name = book.path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+            let (title, suffix) = naming::split(&name, is_folder);
+            let (title, suffix) = (title.to_owned(), suffix.to_owned());
+            self.naming.set(Some(Naming { book, title, suffix, is_folder }))
+        }
+    }
+    /// Takes the books where they are to go, one after the other, and tells how
+    /// it went.
+    async fn carry(self, Move { books, from, undo }: Move) {
         let renames = books.iter().any(|t| t.name.is_some());
         // Those there already have nowhere to go.
         let (there, books): (Vec<_>, Vec<_>) = books.into_iter().partition(|t| {
             t.name.is_none() && t.book.path.parent().is_some_and(|p| same(p, &t.to))
         });
-        let why = if renames { moving::Failure::why_named } else { moving::Failure::why };
-        let many = books.len();
-        let show = |at: usize, name: &str, done: f32| {
-            let next = Progress { at, many, name: name.into(), done, undo, renames, stopping: job.stopped() };
-            self.moving.set(Some(next))
+        let mut errand = Errand {
+            job: self.kept.with(|k| k.job.clone()),
+            registered: self.settings.with_untracked(|s| s.folders.clone()),
+            no_settings: self.no_settings(),
+            many: books.len(),
+            weight: 0,
+            undo,
+            renames,
         };
-        show(1, books.first().map_or("", |t| t.book.name.as_str()), 0.);
+        self.show_progress(&errand, 1, books.first().map_or("", |t| t.book.name.as_str()));
         let all: Vec<_> = books.iter().map(|t| (t.book.path.clone(), t.to.clone())).collect();
         let weigh = move || if renames { 0 } else { moving::weigh(&all) };
-        let weight = blocking(weigh).await.unwrap_or(0);
+        errand.weight = blocking(weigh).await.unwrap_or(0);
+
         let mut gone: HashSet<PathBuf> = there.into_iter().map(|t| t.book.path).collect();
-        let no_settings = self.no_settings();
         let (mut back, mut failed) = (vec![], vec![]);
-        for (i, Trip { book, to, name, was }) in books.iter().enumerate() {
-            let done = || match weight {
-                0 => i as f32 / many as f32 * 100.,
-                all => (job.bytes() as f32 / all as f32 * 100.).min(100.),
-            };
-            show(i + 1, &book.name, done());
-            let look = {
-                let (path, to, job) = (book.path.clone(), to.clone(), job.clone());
-                let (registered, was, name) = (registered.clone(), was.clone(), name.clone());
-                blocking(move || {
-                    if let Some(name) = name {
-                        return prepare_name(&path, &name, &registered, was.as_ref(), no_settings);
-                    }
-                    // It may be a registered one.
-                    if no_settings && path.is_dir() {
-                        return Err(moving::Failure::Unknown);
-                    }
-                    moving::prepare_known(&path, &to, &registered, was.as_ref(), &job)
-                })
-            };
-            let looked = async { look.await.unwrap_or(Err(moving::Failure::Other)) };
-            let ready = {
-                let mut looked = std::pin::pin!(looked);
-                loop {
-                    let tick = std::pin::pin!(timer(Duration::from_millis(100)));
-                    match either(looked.as_mut(), tick).await {
-                        Some(ready) => break ready,
-                        None => show(i + 1, &book.name, done()),
-                    }
-                }
-            };
-            let went = match ready {
-                Err(e) => Err(e),
-                Ok(ready) => {
-                    // What is open has its file open.
-                    self.let_go(&book.path);
-                    let (dir, old) = (self.kept.with(|k| k.paths.thumbs()), book.clone());
-                    let (job, registered) = (job.clone(), registered.clone());
-                    let taken = self.kept.with(|k| k.taken.clone());
-                    let went = blocking(move || {
-                        let places = ready.places();
-                        let path = ready.finish(&job)?;
-                        // Nothing else that is there by now goes back with it.
-                        let left = trash::plan(&path, &registered).of(&places);
-                        let new = Item { name: library::name(&path), path, ..old.clone() };
-                        // Its cover is still good, under another name.
-                        let (was, is) = (thumbs::file(&dir, &old), thumbs::file(&dir, &new));
-                        // Which is the same but for the capitals.
-                        let cover = if was == is {
-                            is.exists()
-                        } else {
-                            taken.lock().unwrap_or_else(|e| e.into_inner()).insert(is.clone());
-                            std::fs::copy(was, is).is_ok()
-                        };
-                        Ok((new, cover, left))
-                    });
-                    went.await.unwrap_or(Err(moving::Failure::Other))
-                }
-            };
-            let entry = Entry {
-                at: now(),
-                act: match (renames, undo) {
-                    (false, false) => Act::Move,
-                    (false, true) => Act::Undo,
-                    (true, false) => Act::Rename,
-                    (true, true) => Act::Unname,
-                },
-                from: book.path.clone(),
-                to: Some(to.join(name.as_deref().or(book.path.file_name()).unwrap_or_default())),
-                why: went.as_ref().err().map(|f| why(*f).into()),
-            };
-            self.log(vec![entry]).await;
+        for (i, trip) in books.iter().enumerate() {
+            let went = self.carry_one(&errand, i + 1, trip).await;
+            self.log(vec![errand.entry(trip, went.as_ref().err().copied())]).await;
             match went {
-                Ok((new, cover, left)) => {
-                    self.follow(book, &new, cover, from);
-                    let here = self.here();
-                    if renames
-                        && self.active.get_untracked().is_none()
-                        && here.focused.with_untracked(|f| f.as_ref().is_some_and(|f| f.path == new.path))
-                    {
-                        // Its name may have taken it far from where it was.
-                        here.to_covers.update(|n| *n += 1)
-                    }
-                    gone.insert(book.path.clone());
-                    if let Some(was) = book.path.parent() {
-                        let name = name.as_ref().and(book.path.file_name()).map(Into::into);
-                        back.push(Trip { book: new, to: was.to_owned(), name, was: Some(left) })
-                    }
+                Ok(arrived) => {
+                    gone.insert(trip.book.path.clone());
+                    back.extend(self.settle_in(trip, arrived, from))
                 }
                 Err(e) => {
                     // What was let go is read again where it is.
-                    self.take_up(&book.path, &book.path);
-                    failed.push((book, e))
+                    self.take_up(&trip.book.path, &trip.book.path);
+                    failed.push((&trip.book, e))
                 }
             }
         }
-        let stopped = failed.iter().filter(|(_, e)| *e == moving::Failure::Stopped).count();
+
         if let Some(shelf) = self.every_shelf().into_iter().find(|s| Some(s.id) == from) {
             shelf.forget(&gone, failed.is_empty())
         }
+        let all = failed.len();
         failed.retain(|(_, e)| *e != moving::Failure::Stopped);
+        let stopped = failed.len() < all;
         // The window stays to tell of what did not go, as in deleting. Before
         // the move is over: who closes it looks then.
         if !failed.is_empty() {
@@ -315,50 +374,85 @@ impl State {
             return;
         }
         if !failed.is_empty() {
-            let (title, mut about) = (
-                if renames {
-                    let what = if undo { "元に戻せませんでした" } else { "変更できませんでした" };
-                    format!("「{}」の名前を{what}", failed[0].0.name)
-                } else if undo {
-                    format!("{}冊を元の場所へ戻せませんでした", failed.len())
-                } else {
-                    format!("{}冊を移動できませんでした", failed.len())
-                },
-                vec![],
-            );
-            let mut kinds: Vec<moving::Failure> = vec![];
-            for (_, e) in &failed {
-                if !kinds.contains(e) {
-                    kinds.push(*e)
-                }
-            }
-            for kind in kinds {
-                let names: Vec<_> =
-                    failed.iter().filter(|(_, e)| *e == kind).map(|(b, _)| b.name.as_str()).collect();
-                about.push(if renames {
-                    why(kind).to_owned()
-                } else {
-                    format!("{}\n{}", why(kind), listed(names.into_iter(), NAMED))
-                })
-            }
-            ask::tell(title, about.join("\n\n")).await;
+            errand.tell_failed(&failed).await
         }
-        let text = match (&back[..], undo) {
-            ([], _) if stopped > 0 => "移動を中止しました".to_owned(),
-            ([], _) => return,
-            ([Trip { book: one, name: Some(was), .. }], undo) => {
-                let was = library::name(&one.path.with_file_name(was));
-                let what = if undo { "戻しました" } else { "変更しました" };
-                format!("「{was}」の名前を「{}」に{what}", one.name)
-            }
-            ([Trip { book: one, .. }], true) => format!("「{}」を元の場所へ戻しました", one.name),
-            (some, true) => format!("{}冊を元の場所へ戻しました", some.len()),
-            ([Trip { book: one, .. }], false) => format!("「{}」を「{}」へ移動しました", one.name, place_of(one)),
-            (some, false) => format!("{}冊を「{}」へ移動しました", some.len(), place_of(&some[0].book)),
-        };
-        let text = if stopped > 0 && !back.is_empty() { format!("中止しました。{text}") } else { text };
+        let Some(text) = outcome(&back, undo, stopped) else { return };
         let back = if undo || back.is_empty() { Back::Nothing } else { Back::Move(Rc::new(back)) };
         self.notice.set(Some(Notice { id: self.next_id(), text, back }))
+    }
+    /// Shows how far a move is: at the book of that number, from 1.
+    fn show_progress(self, errand: &Errand, at: usize, name: &str) {
+        let &Errand { many, undo, renames, .. } = errand;
+        let (done, stopping) = (errand.done(at), errand.job.stopped());
+        self.moving.set(Some(Progress { at, many, name: name.into(), done, undo, renames, stopping }))
+    }
+    /// Takes one book where it is to go.
+    async fn carry_one(
+        self,
+        errand: &Errand,
+        at: usize,
+        trip: &Trip,
+    ) -> Result<Arrived, moving::Failure> {
+        let ready = self.make_ready(errand, at, trip).await?;
+        // What is open has its file open.
+        self.let_go(&trip.book.path);
+        let (dir, taken) = self.kept.with(|k| (k.paths.thumbs(), k.taken.clone()));
+        let (old, job, registered) =
+            (trip.book.clone(), errand.job.clone(), errand.registered.clone());
+        blocking(move || finish(ready, old, &job, &registered, &dir, &taken))
+            .await
+            .unwrap_or(Err(moving::Failure::Other))
+    }
+    /// Does all that takes long of it, and shows how far that is.
+    async fn make_ready(
+        self,
+        errand: &Errand,
+        at: usize,
+        Trip { book, to, name, was }: &Trip,
+    ) -> Result<moving::Ready, moving::Failure> {
+        self.show_progress(errand, at, &book.name);
+        let no_settings = errand.no_settings;
+        let (path, to, name, was) = (book.path.clone(), to.clone(), name.clone(), was.clone());
+        let (job, registered) = (errand.job.clone(), errand.registered.clone());
+        let look = blocking(move || {
+            if let Some(name) = name {
+                return prepare_name(&path, &name, &registered, was.as_ref(), no_settings);
+            }
+            // It may be a registered one.
+            if no_settings && path.is_dir() {
+                return Err(moving::Failure::Unknown);
+            }
+            moving::prepare_known(&path, &to, &registered, was.as_ref(), &job)
+        });
+        let mut looked = std::pin::pin!(look);
+        loop {
+            let tick = std::pin::pin!(timer(Duration::from_millis(100)));
+            match either(looked.as_mut(), tick).await {
+                Some(ready) => return ready.unwrap_or(Err(moving::Failure::Other)),
+                None => self.show_progress(errand, at, &book.name),
+            }
+        }
+    }
+    /// Has the app know a book that went at its new place. What would take it
+    /// back.
+    fn settle_in(
+        self,
+        Trip { book: old, name, .. }: &Trip,
+        Arrived { book, cover, files }: Arrived,
+        from: Option<u64>,
+    ) -> Option<Trip> {
+        self.follow(old, &book, cover, from);
+        let here = self.here();
+        if name.is_some()
+            && self.active.get_untracked().is_none()
+            && here.focused.with_untracked(|f| f.as_ref().is_some_and(|f| f.path == book.path))
+        {
+            // Its name may have taken it far from where it was.
+            here.to_covers.update(|n| *n += 1)
+        }
+        let to = old.path.parent()?.to_owned();
+        let name = name.as_ref().and(old.path.file_name()).map(Into::into);
+        Some(Trip { book, to, name, was: Some(files) })
     }
     /// All that is known of a book goes with it to its new place.
     pub(super) fn follow(self, old: &Item, new: &Item, cover: bool, from: Option<u64>) {

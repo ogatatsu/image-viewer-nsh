@@ -44,7 +44,7 @@ pub fn dialog(s: State) -> impl IntoElement {
             view()
                 .child(ui::heading(name).pb_1())
                 .children((!detail.is_empty()).then(|| ui::caption(detail).pb_1()))
-                .children(rows.map(move |a| row(e, a)))
+                .children(rows.map(move |action| Row { e, action, add: element_ref() }.view()))
         })),
         ui::foot()
             .child(ui::text_button("すべて初期設定に戻す…", None, false, move || {
@@ -66,151 +66,169 @@ pub fn dialog(s: State) -> impl IntoElement {
     )
 }
 
-fn row(e: Editor, action: Action) -> View {
-    let s = e.s;
-    let own = computed(move || s.keys.with(|k| keys::of(k, action)));
-    let changed = move || s.keys.with(|k| k.contains_key(action.id()));
-    let recording = move || e.recording.get() == Some(action);
-    let add = element_ref();
-    // The button is back in a moment, and with it the focus.
-    let done = move || {
-        e.recording.set(None);
-        ui::after_focus(move || add.focus())
-    };
-    let give = move |key: Keystroke| {
-        e.note.set(None);
-        s.change_keys(|k| keys::give(k, action, key))
-    };
-    let record = move |event: &KeyEvent| {
+/// A command with its keys.
+#[derive(Clone, Copy)]
+struct Row {
+    e: Editor,
+    action: Action,
+    /// The button that adds a key.
+    add: ElementRef,
+}
+impl Row {
+    fn say(self, note: Note) {
+        self.e.note.set(Some((self.action, note)))
+    }
+    fn hush(self) {
+        self.e.note.set(None)
+    }
+    /// The button is back in a moment, and with it the focus.
+    fn done(self) {
+        self.e.recording.set(None);
+        ui::after_focus(move || self.add.focus())
+    }
+    /// Gives the command a key, which others lose.
+    fn give(self, key: Keystroke) {
+        self.hush();
+        self.e.s.change_keys(|k| keys::give(k, self.action, key))
+    }
+    fn remove(self, key: Keystroke) {
+        self.hush();
+        self.e.s.change_keys(|k| {
+            let mut own = keys::of(k, self.action);
+            own.retain(|o| *o != key);
+            keys::set(k, self.action, &own)
+        });
+        self.add.focus()
+    }
+    /// Back to the keys it had at first, but for those others have by now.
+    fn reset(self) {
+        self.hush();
+        self.e.s.change_keys(|k| {
+            let taken = keys::reset(k, self.action);
+            if let Some((key, user)) = taken.first() {
+                self.say(Note::Says(format!(
+                    "{} は{}で使われているため、戻していません。",
+                    keys::label(*key),
+                    user.quoted()
+                )))
+            }
+        });
+        self.add.focus()
+    }
+    /// Takes what was pressed as its next key, if it can be one.
+    fn record(self, event: &KeyEvent) {
         let key = match keys::pressed(event) {
             Pressed::Held => return,
             Pressed::Unknown => {
-                let why = "このキーは割り当てられません。".into();
-                e.note.set(Some((action, Note::Says(why))));
-                return done();
+                self.say(Note::Says("このキーは割り当てられません。".into()));
+                return self.done();
             }
             Pressed::Key(key) => key,
         };
         if key == ui::ESCAPE {
-            return done();
+            return self.done();
         }
-        if let Some(why) = keys::refused(action, key) {
-            e.note.set(Some((action, Note::Says(why))));
+        if let Some(why) = keys::refused(self.action, key) {
+            self.say(Note::Says(why))
         } else {
-            let users = s.keys.with_untracked(|k| keys::users(k, action, key));
+            let users = self.e.s.keys.with_untracked(|k| keys::users(k, self.action, key));
             if users.is_empty() {
-                give(key)
+                self.give(key)
             } else {
-                e.note.set(Some((action, Note::Taken(key, users))))
+                self.say(Note::Taken(key, users))
             }
         }
-        done()
-    };
-    let chips = move || {
-        let own = own.get();
+        self.done()
+    }
+
+    fn view(self) -> View {
+        let Self { e, action, .. } = self;
+        let own = computed(move || e.s.keys.with(|k| keys::of(k, action)));
+        let changed = move || e.s.keys.with(|k| k.contains_key(action.id()));
+        view()
+            .role(AccessibilityRole::Group)
+            .label(action.name())
+            .test_id(action.id())
+            .child(
+                view()
+                    .flex_row()
+                    .items_center()
+                    .gap_2()
+                    .min_h(px(ui::size::ROW))
+                    .child(ui::body(action.name()).flex_1().min_w_0())
+                    // Its room stays, so that nothing moves as it comes; before the
+                    // keys, where it is no gap at the row's end.
+                    .child(view().w(px(ui::size::CONTROL)).child(when(changed, move || {
+                        let label = Rc::new(|| "初期設定に戻す".into());
+                        ui::tool(Tool { label, ..Tool::new("", Glyph::Undo) }, move || self.reset())
+                    })))
+                    .child(dynamic(move || self.chips(own.get())))
+                    .child(self.adder()),
+            )
+            .child(dynamic(move || self.note()))
+    }
+    /// Its keys, each with a button that removes it.
+    fn chips(self, own: Vec<Keystroke>) -> View {
         let none = own.is_empty().then(|| ui::caption("なし"));
-        view().flex_row().flex_wrap().justify_end().items_center().gap_1().children(none).children(
-            own.into_iter().map(move |key| {
-                ui::key_chip(keys::label(key), move || {
-                    e.note.set(None);
-                    s.change_keys(|k| {
-                        let mut own = keys::of(k, action);
-                        own.retain(|o| *o != key);
-                        keys::set(k, action, &own)
-                    });
-                    add.focus()
+        let chips = own
+            .into_iter()
+            .map(move |key| ui::key_chip(keys::label(key), move || self.remove(key)));
+        view()
+            .flex_row()
+            .flex_wrap()
+            .justify_end()
+            .items_center()
+            .gap_1()
+            .children(none)
+            .children(chips)
+    }
+    /// The button that adds a key, or what waits for it to be pressed.
+    fn adder(self) -> impl IntoElement {
+        let Self { e, action, add } = self;
+        when(move || e.recording.get() == Some(action), move || {
+            ui::key_recorder(move |event: &KeyEvent| self.record(event), move || {
+                if e.recording.get_untracked() == Some(action) {
+                    e.recording.set(None)
+                }
+            })
+        })
+        .otherwise(move || {
+            ui::tool(Tool::new("キーを追加", Glyph::Plus), move || {
+                batch(|| {
+                    self.hush();
+                    e.recording.set(Some(action))
                 })
-            }),
-        )
-    };
-    let note = move || {
-        let (_, note) = e.note.get().filter(|(a, _)| *a == action)?;
-        let alert = |text: String| {
-            view()
-                .flex_row()
-                .items_center()
-                .gap_2()
-                .child(ui::quiet_icon(Glyph::Alert))
-                .child(
-                    ui::caption(text)
-                        .flex_1()
-                        .min_w_0()
-                        .accessibility_live_region(|| nsh_core::LiveRegion::Polite),
-                )
-        };
-        Some(match note {
+            })
+            .element_ref(&add)
+        })
+    }
+    /// What is said under it, if anything.
+    fn note(self) -> Option<View> {
+        let (_, note) = self.e.note.get().filter(|(a, _)| *a == self.action)?;
+        let note = match note {
             Note::Says(text) => alert(text),
             Note::Taken(key, users) => {
                 let names: Vec<_> = users.iter().map(|a| a.quoted()).collect();
                 let text = format!("{} は{}で使われています。", keys::label(key), names.join("と"));
                 alert(text)
                     .child(ui::text_button("置き換える", None, false, move || {
-                        give(key);
-                        add.focus()
+                        self.give(key);
+                        self.add.focus()
                     }))
                     .child(ui::text_button("やめる", None, false, move || {
-                        e.note.set(None);
-                        add.focus()
+                        self.hush();
+                        self.add.focus()
                     }))
             }
-        }
-        .pb_2())
-    };
-    view()
-        .role(AccessibilityRole::Group)
-        .label(action.name())
-        .test_id(action.id())
-        .child(
-            view()
-                .flex_row()
-                .items_center()
-                .gap_2()
-                .min_h(px(ui::size::ROW))
-                .child(ui::body(action.name()).flex_1().min_w_0())
-                // Its room stays, so that nothing moves as it comes; before the
-                // keys, where it is no gap at the row's end.
-                .child(view().w(px(ui::size::CONTROL)).child(when(changed, move || {
-                    ui::tool(
-                        Tool {
-                            label: Rc::new(|| "初期設定に戻す".into()),
-                            ..Tool::new("", Glyph::Undo)
-                        },
-                        move || {
-                            e.note.set(None);
-                            s.change_keys(|k| {
-                                let taken = keys::reset(k, action);
-                                if let Some((key, user)) = taken.first() {
-                                    let why = format!(
-                                        "{} は{}で使われているため、戻していません。",
-                                        keys::label(*key),
-                                        user.quoted()
-                                    );
-                                    e.note.set(Some((action, Note::Says(why))))
-                                }
-                            });
-                            add.focus()
-                        },
-                    )
-                })))
-                .child(dynamic(chips))
-                .child(
-                    when(recording, move || {
-                        ui::key_recorder(record, move || {
-                            if e.recording.get_untracked() == Some(action) {
-                                e.recording.set(None)
-                            }
-                        })
-                    })
-                    .otherwise(move || {
-                        ui::tool(Tool::new("キーを追加", Glyph::Plus), move || {
-                            batch(|| {
-                                e.note.set(None);
-                                e.recording.set(Some(action))
-                            })
-                        })
-                        .element_ref(&add)
-                    }),
-                ),
-        )
-        .child(dynamic(note))
+        };
+        Some(note.pb_2())
+    }
+}
+fn alert(text: String) -> View {
+    view().flex_row().items_center().gap_2().child(ui::quiet_icon(Glyph::Alert)).child(
+        ui::caption(text)
+            .flex_1()
+            .min_w_0()
+            .accessibility_live_region(|| nsh_core::LiveRegion::Polite),
+    )
 }

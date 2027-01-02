@@ -7,7 +7,9 @@ use crate::data::thumbs;
 use nsh_core::prelude::*;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::atomic::Ordering;
+use std::time::Duration;
 
 pub(super) struct Scan {
     pub(super) number: u64,
@@ -28,6 +30,39 @@ fn once(seen: &mut HashSet<String>, item: &Item) -> bool {
 }
 
 impl State {
+    /// Shows the thumbnails as they are made.
+    pub(super) async fn show_covers(self, made: async_channel::Receiver<(PathBuf, bool)>) {
+        while let Ok(first) = made.recv().await {
+            self.covers.update(|c| {
+                c.insert(first.0, first.1);
+                while let Ok((file, made)) = made.try_recv() {
+                    c.insert(file, made);
+                }
+            });
+            // One redraw for the thumbnails of a moment.
+            timer(Duration::from_millis(16)).await;
+        }
+    }
+    /// Shows what the latest scan found.
+    pub(super) async fn show_scans(self, scans: async_channel::Receiver<Scan>) {
+        while let Ok(scan) = scans.recv().await {
+            if self.kept.with(|k| k.scan.load(Ordering::Relaxed)) != scan.number {
+                continue;
+            }
+            self.keep(scan.number, scan.items.clone());
+            batch(|| {
+                self.forget_covers(&scan.items);
+                self.scanning.set(false);
+                self.missing.set(scan.missing);
+                self.items.set(Rc::new(scan.items));
+            });
+            // What could not be read may be by now, though the books are
+            // the same ones.
+            if self.covers.with_untracked(|c| c.values().any(|made| !made)) {
+                self.fill_covers()
+            }
+        }
+    }
     /// The thumbnail of a book that was gone was removed (see [`Self::keep`]):
     /// whether one is there is known only for the books listed before too.
     pub(super) fn forget_covers(self, items: &[Item]) {
