@@ -19,11 +19,87 @@ pub const EXTENSIONS: [&str; 6] = ["zip", "cbz", "rar", "cbr", "7z", "cb7"];
 #[link(name = "advapi32")]
 unsafe extern "system" {}
 
-/// The error of a book that needs a password.
-const LOCKED: &str = "password protected";
 /// One page never needs more; a crafted archive could claim to.
 const MAX_PAGE: u64 = 512 << 20;
-const TOO_LARGE: &str = "page too large";
+
+/// Why a book, or a page of one, cannot be read.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Error {
+    /// It needs a password.
+    Locked,
+    NoPictures,
+    /// A folder with no pictures of its own: it is no book, and there is
+    /// nothing to delete.
+    EmptyFolder,
+    /// The page is larger than any is read.
+    TooLarge,
+    /// The archive has no such page, or ended before it.
+    Missing,
+    /// What reads the archive panicked on it.
+    Broken,
+    /// Anything else, in the words of what failed: for the log.
+    Other(String),
+}
+impl std::fmt::Display for Error {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Locked => "password protected",
+            Self::NoPictures => "no pictures",
+            Self::EmptyFolder => "no pictures in the folder",
+            Self::TooLarge => "page too large",
+            Self::Missing => "missing in the archive",
+            Self::Broken => "broken archive",
+            Self::Other(why) => why,
+        })
+    }
+}
+impl std::error::Error for Error {}
+/// Where only the log is told.
+impl From<Error> for String {
+    fn from(e: Error) -> Self {
+        e.to_string()
+    }
+}
+impl From<io::Error> for Error {
+    fn from(e: io::Error) -> Self {
+        Self::Other(e.to_string())
+    }
+}
+impl From<zip::result::ZipError> for Error {
+    fn from(e: zip::result::ZipError) -> Self {
+        use zip::result::ZipError;
+        match e {
+            ZipError::InvalidPassword
+            | ZipError::UnsupportedArchive(ZipError::PASSWORD_REQUIRED) => Self::Locked,
+            e => Self::Other(e.to_string()),
+        }
+    }
+}
+impl From<unrar::error::UnrarError> for Error {
+    fn from(e: unrar::error::UnrarError) -> Self {
+        use unrar::error::{Code, When};
+        match (e.code, e.when) {
+            (Code::MissingPassword | Code::BadPassword, _) => Self::Locked,
+            // An encryption it does not know.
+            (Code::UnknownFormat, When::Open) => Self::Locked,
+            _ => Self::Other(e.to_string()),
+        }
+    }
+}
+impl From<sevenz_rust2::Error> for Error {
+    fn from(e: sevenz_rust2::Error) -> Self {
+        use sevenz_rust2::{EncoderMethod, Error};
+        match e {
+            Error::PasswordRequired | Error::MaybeBadPassword(_) => Self::Locked,
+            // Its list of files is encrypted too, and this build does not
+            // decrypt.
+            Error::UnsupportedCompressionMethod(m) if m == EncoderMethod::AES256_SHA256.name() => {
+                Self::Locked
+            }
+            e => Self::Other(e.to_string()),
+        }
+    }
+}
 
 fn extension(name: &str) -> String {
     let file = name.rsplit(['/', '\\']).next().unwrap_or(name);
@@ -123,7 +199,7 @@ impl Seek for SharedFile {
 type Zip = zip::ZipArchive<SharedFile>;
 
 /// From where in the spool a page is, and its length; or why it is not there.
-type Unpacked = Result<(u64, usize), String>;
+type Unpacked = Result<(u64, usize), Error>;
 /// The pages of a compressed stream that only reads from its start (solid
 /// RAR, 7z): one thread unpacks them in stream order into a file of the
 /// cache, and readers wait for the page they want. Windows deletes the file
@@ -139,7 +215,7 @@ impl Spool {
     fn start(
         pages: usize,
         root: &Path,
-        unpack: impl FnOnce(&Spool) -> Result<(), String> + Send + 'static,
+        unpack: impl FnOnce(&Spool) -> Result<(), Error> + Send + 'static,
     ) -> io::Result<Arc<Self>> {
         std::fs::create_dir_all(root)?;
         let spool = Arc::new(Self {
@@ -153,8 +229,8 @@ impl Spool {
             // One that panics on a broken archive must not leave the readers
             // waiting for pages that never come.
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unpack(&own)))
-                .unwrap_or_else(|_| Err("broken archive".into()));
-            let why = result.err().unwrap_or_else(|| "missing in the archive".into());
+                .unwrap_or(Err(Error::Broken));
+            let why = result.err().unwrap_or(Error::Missing);
             for page in own.state.lock().unwrap().iter_mut().filter(|p| p.is_none()) {
                 *page = Some(Err(why.clone()));
             }
@@ -176,7 +252,7 @@ impl Spool {
             }
             Ok((start, done))
         };
-        self.tell(page, write().map_err(|e: io::Error| e.to_string()))
+        self.tell(page, write().map_err(|e: io::Error| e.into()))
     }
     /// Where a page is, or why it is not there.
     fn tell(&self, page: usize, result: Unpacked) {
@@ -186,7 +262,7 @@ impl Spool {
     fn closed(&self) -> bool {
         self.closed.load(Ordering::Relaxed)
     }
-    fn read(&self, page: usize) -> Result<Vec<u8>, String> {
+    fn read(&self, page: usize) -> Result<Vec<u8>, Error> {
         let mut state = self.state.lock().unwrap();
         let (start, len) = loop {
             match &state[page] {
@@ -198,9 +274,9 @@ impl Spool {
         let (mut bytes, mut done) = (vec![0; len], 0);
         while done < len {
             match self.file.seek_read(&mut bytes[done..], start + done as u64) {
-                Ok(0) => return Err("the unpacked page is cut off".into()),
+                Ok(0) => return Err(Error::Other("the unpacked page is cut off".into())),
                 Ok(n) => done += n,
-                Err(e) => return Err(e.to_string()),
+                Err(e) => return Err(e.into()),
             }
         }
         Ok(bytes)
@@ -240,11 +316,11 @@ pub fn clear_spools(root: &Path) {
     }
 }
 /// A picture's file, unless it is larger than any page.
-fn read_file(path: &Path) -> io::Result<Vec<u8>> {
+fn read_file(path: &Path) -> Result<Vec<u8>, Error> {
     let file = File::open(path)?;
     let len = file.metadata()?.len();
     if len > MAX_PAGE {
-        return Err(io::Error::other(TOO_LARGE));
+        return Err(Error::TooLarge);
     }
     let mut bytes = Vec::with_capacity(len as usize);
     file.take(MAX_PAGE).read_to_end(&mut bytes)?;
@@ -269,11 +345,10 @@ enum Format {
     Zip,
 }
 impl Format {
-    fn of(path: &Path) -> Result<Self, String> {
+    fn of(path: &Path) -> Result<Self, Error> {
         let mut magic = [0; 6];
         let n = File::open(path)
-            .and_then(|mut f| f.read(&mut magic))
-            .map_err(|e| e.to_string())?;
+            .and_then(|mut f| f.read(&mut magic))?;
         Ok(match &magic[..n] {
             m if m.starts_with(b"Rar!") => Self::Rar,
             m if m.starts_with(b"7z\xBC\xAF\x27\x1C") => Self::Seven,
@@ -291,7 +366,7 @@ pub struct Book {
 impl Book {
     /// Opens the book at `path`. `spools` is where archives that only read
     /// from their start are unpacked while the book is open.
-    pub fn open(path: &Path, spools: &Path) -> Result<Self, String> {
+    pub fn open(path: &Path, spools: &Path) -> Result<Self, Error> {
         if path.is_dir() {
             return Self::folder(path);
         }
@@ -300,7 +375,7 @@ impl Book {
             Format::Seven => Self::seven(path, spools),
             Format::Zip => {
                 let book = Self::zip(path)?;
-                if book.is_locked() { Err(LOCKED.into()) } else { Ok(book) }
+                if book.is_locked() { Err(Error::Locked) } else { Ok(book) }
             }
         }
     }
@@ -317,9 +392,8 @@ impl Book {
         self.names.is_empty()
     }
 
-    fn folder(path: &Path) -> Result<Self, String> {
-        let mut files: Vec<(String, PathBuf)> = std::fs::read_dir(path)
-            .map_err(|e| e.to_string())?
+    fn folder(path: &Path) -> Result<Self, Error> {
+        let mut files: Vec<(String, PathBuf)> = std::fs::read_dir(path)?
             .flatten()
             .filter(|e| e.file_type().is_ok_and(|t| !t.is_dir()))
             .map(|e| (e.file_name().to_string_lossy().into_owned(), e.path()))
@@ -330,9 +404,9 @@ impl Book {
         Ok(Self { names, source: Source::Folder(paths), closed: AtomicBool::new(false) })
     }
 
-    fn zip(path: &Path) -> Result<Self, String> {
-        let file = SharedFile::open(path).map_err(|e| e.to_string())?;
-        let archive = Zip::new(file).map_err(|e| e.to_string())?;
+    fn zip(path: &Path) -> Result<Self, Error> {
+        let file = SharedFile::open(path)?;
+        let archive = Zip::new(file)?;
         let mut pages: Vec<(String, usize)> = archive
             .file_names_raw()
             .enumerate()
@@ -344,7 +418,7 @@ impl Book {
         Ok(Self { names, source: Source::Zip(index, Mutex::default(), archive), closed: AtomicBool::new(false) })
     }
 
-    fn rar(path: &Path, spools: &Path) -> Result<Self, String> {
+    fn rar(path: &Path, spools: &Path) -> Result<Self, Error> {
         let (names, entries, solid) = rar_pages(path)?;
         let source = if solid {
             let (path, wanted, count) = (path.to_owned(), entries, names.len());
@@ -359,8 +433,7 @@ impl Book {
                             None => Step::Skip,
                         }
                     }, |page, bytes| spool.put(page, &bytes))
-                })
-                .map_err(|e| e.to_string())?,
+                })?,
             ))
         } else {
             Source::Rar(path.to_owned(), entries)
@@ -368,17 +441,17 @@ impl Book {
         Ok(Self { names, source, closed: AtomicBool::new(false) })
     }
 
-    fn seven(path: &Path, spools: &Path) -> Result<Self, String> {
+    fn seven(path: &Path, spools: &Path) -> Result<Self, Error> {
         let (names, entries, locked) = seven_pages(path)?;
         if locked {
-            return Err(LOCKED.into());
+            return Err(Error::Locked);
         }
         let (path, count) = (path.to_owned(), names.len());
         let spool = Spool::start(count, spools, move |spool| {
             seven_each(&path, |entry, read| {
                 let mut read = Until { read, closed: &spool.closed };
                 match entries.iter().position(|e| *e == entry.name) {
-                    Some(page) if entry.size > MAX_PAGE => spool.tell(page, Err(TOO_LARGE.into())),
+                    Some(page) if entry.size > MAX_PAGE => spool.tell(page, Err(Error::TooLarge)),
                     Some(page) => {
                         let mut bytes = vec![];
                         read.by_ref().take(MAX_PAGE).read_to_end(&mut bytes)?;
@@ -391,8 +464,7 @@ impl Book {
                 io::copy(&mut read, &mut io::sink())?;
                 Ok(())
             })
-        })
-        .map_err(|e| e.to_string())?;
+        })?;
         Ok(Self { names, source: Source::Spool(SpoolHandle(spool)), closed: AtomicBool::new(false) })
     }
 
@@ -441,7 +513,7 @@ impl Book {
         &self,
         mut wants: impl FnMut(usize) -> Walk,
         mut tell: impl FnMut(usize, Option<(u32, u32)>),
-    ) -> Result<(), String> {
+    ) -> Result<(), Error> {
         let Source::Rar(path, entries) = &self.source else { return Ok(()) };
         let pages: HashMap<&Path, usize> =
             entries.iter().enumerate().map(|(page, e)| (e.as_path(), page)).collect();
@@ -458,9 +530,9 @@ impl Book {
         }, |page, bytes| tell(page, super::picture::size(&bytes)))
     }
     /// The bytes of an entry, or its first `head`.
-    fn zip_entry(&self, index: usize, head: Option<u64>) -> Result<Vec<u8>, String> {
+    fn zip_entry(&self, index: usize, head: Option<u64>) -> Result<Vec<u8>, Error> {
         let Source::Zip(_, idle, first) = &self.source else {
-            return Err("not a zip".into());
+            return Err(Error::Other("not a zip".into()));
         };
         let taken = idle.lock().unwrap().pop();
         let mut zip = taken.unwrap_or_else(|| first.clone());
@@ -471,9 +543,9 @@ impl Book {
 
     /// The bytes of a page's file. Blocks: on the disk, and for a page not
     /// unpacked yet on the thread that unpacks it.
-    pub fn read(&self, page: usize) -> Result<Vec<u8>, String> {
+    pub fn read(&self, page: usize) -> Result<Vec<u8>, Error> {
         match &self.source {
-            Source::Folder(paths) => read_file(&paths[page]).map_err(|e| e.to_string()),
+            Source::Folder(paths) => read_file(&paths[page]),
             Source::Zip(index, ..) => self.zip_entry(index[page], None),
             Source::Rar(path, entries) => rar_page(path, &entries[page]),
             Source::Spool(spool) => spool.0.read(page),
@@ -483,7 +555,7 @@ impl Book {
 
 /// The first page of the book at `path`, without unpacking more of it than
 /// the page needs.
-pub fn cover(path: &Path) -> Result<Vec<u8>, String> {
+pub fn cover(path: &Path) -> Result<Vec<u8>, Error> {
     if !path.is_dir() {
         match Format::of(path)? {
             Format::Rar => return rar_cover(path),
@@ -493,26 +565,25 @@ pub fn cover(path: &Path) -> Result<Vec<u8>, String> {
     }
     let book = Book::open(path, Path::new(""))?;
     if book.is_empty() {
-        return Err("no pictures".into());
+        return Err(Error::NoPictures);
     }
     book.read(0)
 }
-fn rar_cover(path: &Path) -> Result<Vec<u8>, String> {
+fn rar_cover(path: &Path) -> Result<Vec<u8>, Error> {
     let (_, entries, _) = rar_pages(path)?;
-    let first = entries.first().ok_or("no pictures")?;
+    let first = entries.first().ok_or(Error::NoPictures)?;
     rar_page(path, first)
 }
-fn seven_cover(path: &Path) -> Result<Vec<u8>, String> {
+fn seven_cover(path: &Path) -> Result<Vec<u8>, Error> {
     let (_, entries, _) = seven_pages(path)?;
-    let first = entries.first().ok_or("no pictures")?;
-    let file = SharedFile::open(path).map_err(|e| e.to_string())?;
-    let mut reader = sevenz_rust2::ArchiveReader::new(file, sevenz_rust2::Password::empty())
-        .map_err(|e| e.to_string())?;
+    let first = entries.first().ok_or(Error::NoPictures)?;
+    let file = SharedFile::open(path)?;
+    let mut reader = sevenz_rust2::ArchiveReader::new(file, sevenz_rust2::Password::empty())?;
     // Read whole, up to the size it is said to have.
     if reader.archive().files.iter().any(|f| f.name == *first && f.size > MAX_PAGE) {
-        return Err(TOO_LARGE.into());
+        return Err(Error::TooLarge);
     }
-    reader.read_file(first).map_err(|e| e.to_string())
+    Ok(reader.read_file(first)?)
 }
 
 /// What a book's file says of it, without unpacking anything.
@@ -541,10 +612,10 @@ pub fn bytes(path: &Path) -> u64 {
         _ => 0,
     }
 }
-pub fn facts(path: &Path) -> Result<Facts, String> {
+pub fn facts(path: &Path) -> Result<Facts, Error> {
     if path.is_dir() {
         let book = Book::folder(path)?;
-        let Source::Folder(files) = &book.source else { return Err("not a folder".into()) };
+        let Source::Folder(files) = &book.source else { return Err(Error::Other("not a folder".into())) };
         return Ok(Facts { kind: "画像フォルダ", pages: book.len(), bytes: sum(files) });
     }
     let (kind, pages) = match Format::of(path)? {
@@ -555,19 +626,18 @@ pub fn facts(path: &Path) -> Result<Facts, String> {
     Ok(Facts { kind, pages, bytes: volumes_bytes(path) })
 }
 
-fn zip_entry(zip: &mut Zip, index: usize, head: Option<u64>) -> Result<Vec<u8>, String> {
-    let file = zip.by_index(index).map_err(|e| e.to_string())?;
+fn zip_entry(zip: &mut Zip, index: usize, head: Option<u64>) -> Result<Vec<u8>, Error> {
+    let file = zip.by_index(index)?;
     if head.is_none() && file.size() > MAX_PAGE {
-        return Err(TOO_LARGE.into());
+        return Err(Error::TooLarge);
     }
     // One more than there may be: it may hold more than it says.
     let limit = head.unwrap_or(MAX_PAGE + 1);
     let mut bytes = Vec::with_capacity(file.size().min(limit).min(64 << 20) as usize);
     file.take(limit)
-        .read_to_end(&mut bytes)
-        .map_err(|e| e.to_string())?;
+        .read_to_end(&mut bytes)?;
     if head.is_none() && bytes.len() as u64 > MAX_PAGE {
-        return Err(TOO_LARGE.into());
+        return Err(Error::TooLarge);
     }
     Ok(bytes)
 }
@@ -596,37 +666,36 @@ enum Step {
     Stop,
 }
 /// Walks a RAR to the file named `entry`, and reads it.
-fn rar_page(path: &Path, entry: &Path) -> Result<Vec<u8>, String> {
+fn rar_page(path: &Path, entry: &Path) -> Result<Vec<u8>, Error> {
     let mut found = None;
     rar_each(path, |name| {
         if name == entry { Step::Last(0) } else { Step::Skip }
     }, |_, bytes| found = Some(bytes))?;
-    found.ok_or_else(|| "missing in the archive".into())
+    found.ok_or(Error::Missing)
 }
 /// Walks a RAR's files in archive order.
 fn rar_each(
     path: &Path,
     mut choose: impl FnMut(&Path) -> Step,
     mut take: impl FnMut(usize, Vec<u8>),
-) -> Result<(), String> {
+) -> Result<(), Error> {
     let mut archive = unrar::Archive::new(path)
-        .open_for_processing()
-        .map_err(|e| e.to_string())?;
-    while let Some(header) = archive.read_header().map_err(|e| e.to_string())? {
+        .open_for_processing()?;
+    while let Some(header) = archive.read_header()? {
         let step = choose(&header.entry().filename);
         let (page, last) = match step {
             Step::Stop => return Ok(()),
             Step::Skip => {
-                archive = header.skip().map_err(|e| e.to_string())?;
+                archive = header.skip()?;
                 continue;
             }
             Step::Read(page) => (page, false),
             Step::Last(page) => (page, true),
         };
         if header.entry().unpacked_size > MAX_PAGE {
-            return Err(TOO_LARGE.into());
+            return Err(Error::TooLarge);
         }
-        let (bytes, next) = header.read().map_err(|e| e.to_string())?;
+        let (bytes, next) = header.read()?;
         take(page, bytes);
         if last {
             return Ok(());
@@ -637,17 +706,16 @@ fn rar_each(
 }
 /// A RAR's pages in reading order: their names, their entries, and whether
 /// the archive is solid.
-fn rar_pages(path: &Path) -> Result<(Vec<String>, Vec<PathBuf>, bool), String> {
+fn rar_pages(path: &Path) -> Result<(Vec<String>, Vec<PathBuf>, bool), Error> {
     let list = unrar::Archive::new(path)
-        .open_for_listing()
-        .map_err(|e| e.to_string())?;
+        .open_for_listing()?;
     let solid = list.is_solid();
     let mut pages: Vec<(String, PathBuf)> = vec![];
     for entry in list {
-        let entry = entry.map_err(|e| e.to_string())?;
+        let entry = entry?;
         let name = entry.filename.to_string_lossy().replace('\\', "/");
         if entry.is_encrypted() {
-            return Err(LOCKED.into());
+            return Err(Error::Locked);
         }
         if entry.is_file() && is_picture(&name) {
             pages.push((name, entry.filename));
@@ -660,12 +728,8 @@ fn rar_pages(path: &Path) -> Result<(Vec<String>, Vec<PathBuf>, bool), String> {
 
 /// A 7z's pages in reading order: their names, their entries, and whether
 /// it needs a password.
-fn seven_pages(path: &Path) -> Result<(Vec<String>, Vec<String>, bool), String> {
-    let archive = sevenz_rust2::Archive::open(path).map_err(|e| {
-        let e = e.to_string();
-        // Its list of files is encrypted too.
-        if e.contains("AES256") { LOCKED.into() } else { e }
-    })?;
+fn seven_pages(path: &Path) -> Result<(Vec<String>, Vec<String>, bool), Error> {
+    let archive = sevenz_rust2::Archive::open(path)?;
     let aes = sevenz_rust2::EncoderMethod::ID_AES256_SHA256;
     let locked =
         archive.blocks.iter().flat_map(|b| &b.coders).any(|c| c.encoder_method_id() == aes);
@@ -697,16 +761,14 @@ impl<R: Read> Read for Until<'_, R> {
 fn seven_each(
     path: &Path,
     mut each: impl FnMut(&sevenz_rust2::ArchiveEntry, &mut dyn Read) -> io::Result<()>,
-) -> Result<(), String> {
-    let file = SharedFile::open(path).map_err(|e| e.to_string())?;
-    let mut reader = sevenz_rust2::ArchiveReader::new(file, sevenz_rust2::Password::empty())
-        .map_err(|e| e.to_string())?;
-    reader
-        .for_each_entries(|entry, read| {
-            each(entry, read)?;
-            Ok(true)
-        })
-        .map_err(|e| e.to_string())
+) -> Result<(), Error> {
+    let file = SharedFile::open(path)?;
+    let mut reader = sevenz_rust2::ArchiveReader::new(file, sevenz_rust2::Password::empty())?;
+    reader.for_each_entries(|entry, read| {
+        each(entry, read)?;
+        Ok(true)
+    })?;
+    Ok(())
 }
 
 #[cfg(test)]
@@ -877,14 +939,14 @@ pub mod tests {
         let (send, read) = std::sync::mpsc::channel();
         std::thread::spawn(move || send.send([spool.read(1), spool.read(0)]));
         let read = read.recv_timeout(std::time::Duration::from_secs(5)).expect("no longer waiting");
-        assert_eq!(read, [Err("broken archive".into()), Ok(b"one".to_vec())]);
+        assert_eq!(read, [Err(Error::Broken), Ok(b"one".to_vec())]);
     }
     #[test]
     fn a_picture_too_large_for_a_page_is_not_read() {
         let dir = tempfile::tempdir().unwrap();
         File::create(dir.path().join("1.bmp")).unwrap().set_len(MAX_PAGE + 1).unwrap();
         let book = Book::open(dir.path(), dir.path()).unwrap();
-        assert_eq!(book.read(0).unwrap_err(), "page too large");
+        assert_eq!(book.read(0).unwrap_err(), Error::TooLarge);
         assert_eq!(book.size(0), None);
     }
     #[test]
@@ -898,8 +960,8 @@ pub mod tests {
         bytes[at + 24..at + 28].copy_from_slice(&(MAX_PAGE as u32 + 1).to_le_bytes());
         std::fs::write(&path, bytes).unwrap();
         let book = Book::open(&path, dir.path()).unwrap();
-        assert_eq!(book.read(0).unwrap_err(), TOO_LARGE);
-        assert_eq!(cover(&path).unwrap_err(), TOO_LARGE);
+        assert_eq!(book.read(0).unwrap_err(), Error::TooLarge);
+        assert_eq!(cover(&path).unwrap_err(), Error::TooLarge);
         assert_eq!(book.read(1).unwrap(), b"two");
     }
     #[test]
@@ -914,7 +976,7 @@ pub mod tests {
         w.push_archive_entry(entry("2.bmp"), Some(&b"two"[..])).unwrap();
         w.finish().unwrap();
         let book = Book::open(&path, dir.path()).unwrap();
-        assert_eq!(book.read(0).unwrap_err(), TOO_LARGE);
+        assert_eq!(book.read(0).unwrap_err(), Error::TooLarge);
         assert_eq!(book.read(1).unwrap(), b"two");
     }
     #[test]
@@ -946,9 +1008,27 @@ pub mod tests {
             }
         }
         std::fs::write(&path, bytes).unwrap();
-        assert_eq!(Book::open(&path, dir.path()).err().as_deref(), Some(LOCKED));
+        assert_eq!(Book::open(&path, dir.path()).err(), Some(Error::Locked));
         assert!(cover(&path).is_err());
         assert_eq!(facts(&path).unwrap().pages, 2);
+    }
+    #[test]
+    fn what_asks_for_a_password_is_told_from_what_is_broken() {
+        use sevenz_rust2::Error as Seven;
+        use unrar::error::{Code, UnrarError, When};
+        let rar = |code, when| Error::from(UnrarError { code, when });
+        assert_eq!(rar(Code::MissingPassword, When::Read), Error::Locked);
+        assert_eq!(rar(Code::BadPassword, When::Process), Error::Locked);
+        assert_eq!(rar(Code::UnknownFormat, When::Open), Error::Locked);
+        assert!(matches!(rar(Code::UnknownFormat, When::Read), Error::Other(_)));
+        assert!(matches!(rar(Code::BadArchive, When::Open), Error::Other(_)));
+        let method = |m: &str| Error::from(Seven::UnsupportedCompressionMethod(m.into()));
+        assert_eq!(method("AES256_SHA256"), Error::Locked);
+        assert!(matches!(method("LZ4"), Error::Other(_)));
+        assert_eq!(Error::from(Seven::PasswordRequired), Error::Locked);
+        // Its name says nothing of why it does not open.
+        let gone = Path::new("no such folder/password.zip");
+        assert!(matches!(Book::open(gone, Path::new("")).err(), Some(Error::Other(_))));
     }
     #[test]
     fn broken_archives_are_errors() {

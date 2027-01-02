@@ -1,5 +1,5 @@
 //! Decodes the pages the readers want on a pool of threads, nearest first.
-use super::archive::{Book, Walk, page_named};
+use super::archive::{Book, Error, Walk, page_named};
 use super::picture::{self, Shared};
 use super::spread::Size;
 use std::cell::Cell;
@@ -17,16 +17,13 @@ pub struct Want {
 }
 /// What the pool and the book openers tell a reader.
 pub enum News {
-    Opened(Result<Arc<Book>, String>),
+    Opened(Result<Arc<Book>, Error>),
     /// The page sizes read so far, `(0, 0)` for a page that does not say;
     /// `true` once these are all of them.
     Sizes(Vec<Option<(u32, u32)>>, bool),
     Page(Want, Result<Shared, String>),
 }
 type Send = async_channel::Sender<News>;
-/// The error of a folder with no pictures of its own: it is no book, and
-/// there is nothing to delete.
-pub const NOTHING: &str = "no pictures in the folder";
 
 struct Queue {
     book: Arc<Book>,
@@ -154,10 +151,10 @@ pub fn open(path: PathBuf, spools: PathBuf, start: Start, send: Send) -> Opening
     std::thread::spawn(move || {
         // What reads an archive's index may panic on a broken one.
         let book = std::panic::catch_unwind(|| Book::open(&path, &spools));
-        let book = match book.unwrap_or_else(|_| Err("broken archive".into())) {
+        let book = match book.unwrap_or_else(|_| Err(Error::Broken)) {
             Ok(book) if book.is_empty() => {
-                let why = if path.is_dir() { NOTHING } else { "no pictures" };
-                let _ = send.try_send(News::Opened(Err(why.into())));
+                let why = if path.is_dir() { Error::EmptyFolder } else { Error::NoPictures };
+                let _ = send.try_send(News::Opened(Err(why)));
                 return;
             }
             Ok(book) => Arc::new(book),

@@ -463,6 +463,22 @@ fn a_broken_book_says_so_and_closes() -> Test {
     app.wait_for("label:本 2")
 }
 #[test]
+fn a_book_with_a_password_says_so() -> Test {
+    let library = tempfile::tempdir().unwrap();
+    let path = library.path().join("鍵付き.zip");
+    zip(&path, &[(70, 100)]);
+    // The flag of its entry, there and in the index.
+    let mut bytes = std::fs::read(&path).unwrap();
+    for (mark, flag) in [(b"PK\x03\x04", 6), (b"PK\x01\x02", 8)] {
+        let at = bytes.windows(4).position(|w| w == mark).unwrap();
+        bytes[at + flag] |= 1
+    }
+    std::fs::write(&path, bytes).unwrap();
+    let mut app = shelf_of(library.path(), "label:鍵付き")?;
+    open(&mut app, "label:鍵付き")?;
+    app.wait_for("パスワード付きのアーカイブには対応していません。")
+}
+#[test]
 fn a_folder_leaves_the_shelf_from_its_menu() -> Test {
     let library = library();
     let mut app = shelf(&library)?;

@@ -3,7 +3,7 @@
 //! The spreads beside the one shown are mounted under it with their pictures
 //! loaded, so turning the page only changes which one is opaque.
 use crate::data::library;
-use crate::data::archive::{Book, page_named};
+use crate::data::archive::{Book, Error, page_named};
 use crate::data::loader::{self, News, Start, Want};
 use crate::data::spread::{Place, Size as PageSize, Spread, pair, place};
 use crate::keys::Action;
@@ -41,7 +41,7 @@ const OFFER: Duration = Duration::from_secs(4);
 #[derive(Debug, Clone, PartialEq)]
 enum Phase {
     Opening,
-    Failed(String),
+    Failed(Error),
     Open,
 }
 type Picture = Option<ImageSrc>;
@@ -927,7 +927,7 @@ fn message(r: Reader) -> Option<AnyElement> {
             };
             let mut actions = vec![close.into_element(), reveal.into_element()];
             // A folder's default app is Explorer, which is there already.
-            if e != loader::NOTHING {
+            if e != Error::EmptyFolder {
                 let outside = ui::text_button("標準のアプリで開く", None, false, move || {
                     r.state.open_outside(path.clone())
                 });
@@ -964,14 +964,13 @@ fn message(r: Reader) -> Option<AnyElement> {
         _ => None,
     }
 }
-fn explain(error: &str) -> String {
-    let e = error.to_lowercase();
-    if e.contains("password") || e.contains("encrypt") {
-        "パスワード付きのアーカイブには対応していません。".into()
-    } else if e.contains("no pictures") {
-        "画像が見つかりませんでした。".into()
-    } else {
-        "ファイルが壊れているか、移動された可能性があります。".into()
+fn explain(error: &Error) -> &'static str {
+    match error {
+        Error::Locked => "パスワード付きのアーカイブには対応していません。",
+        Error::NoPictures | Error::EmptyFolder => "画像が見つかりませんでした。",
+        Error::TooLarge | Error::Missing | Error::Broken | Error::Other(_) => {
+            "ファイルが壊れているか、移動された可能性があります。"
+        }
     }
 }
 

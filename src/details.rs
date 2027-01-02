@@ -24,7 +24,7 @@ pub fn details(h: Shelf) -> View {
         None => h.focused.get(),
     });
     // Read from the file itself, a moment after the focus rests on it.
-    let facts = signal(None::<Result<Facts, String>>);
+    let facts = signal(None::<Result<Facts, archive::Error>>);
     let turn = signal(0u64);
     effect(move || {
         let item = book.get();
@@ -41,7 +41,7 @@ pub fn details(h: Shelf) -> View {
             let found = blocking(move || archive::facts(&item.path)).await;
             if turn.get_untracked() == mine {
                 // What reads an archive's index may panic on a broken one.
-                facts.set(Some(found.unwrap_or_else(|_| Err("broken archive".into()))))
+                facts.set(Some(found.unwrap_or(Err(archive::Error::Broken))))
             }
         });
     });
